@@ -1,0 +1,649 @@
+"""Client for POST /screen, paid per call with x402 on Base.
+
+The private key is read from the GROUNDED_SCREEN_KEY environment variable at
+call time. It is never stored on the client, logged, or put in a result,
+exception message or repr.
+
+Spend limits:
+  * per call: the 402 offer must ask for at most 0.003 USDC (3000 atomic
+    units of Base USDC). GROUNDED_SCREEN_MAX_PER_CALL_USDC can lower this
+    cap, never raise it.
+  * receipts: when GROUNDED_SCREEN_RECEIPT_LOG names a file, one JSON line
+    per paid request is appended (time, url, HTTP status, settled,
+    transaction, amount, verdict). It never holds the key or the text.
+  * per UTC day: GROUNDED_SCREEN_DAILY_CAP_USDC, default 0.50 USDC. Spend is
+    kept in a small JSON state file (GROUNDED_SCREEN_STATE_FILE, or
+    $XDG_STATE_HOME/grounded-screen/spend.json, or
+    ~/.local/state/grounded-screen/spend.json), locked across processes
+    where the platform supports it.
+
+Every failure (missing key, cap hit, network error, timeout, 5xx, a response
+that is not a screen result) returns ScreenResult(screened=False, ...). The
+client never raises to its caller.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Callable, Optional
+
+from . import __version__
+
+log = logging.getLogger("grounded_screen")
+
+DEFAULT_URL = "https://extract.sentinelintel.org/screen"
+BASE_NETWORK = "eip155:8453"
+BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+DEFAULT_PAY_TO = "0xf5e00B25443D446524Dbba13c01aBea3A6f17665"
+USDC_DECIMALS = 6
+PER_CALL_CAP_ATOMIC = 3000  # 0.003 USDC, the hard ceiling
+DEFAULT_DAILY_CAP_USDC = "0.50"
+DEFAULT_TIMEOUT_S = 20.0
+MAX_TEXT = 20000
+SOURCES = ("web", "email", "tool", "document")
+
+KEY_ENV = "GROUNDED_SCREEN_KEY"
+URL_ENV = "GROUNDED_SCREEN_URL"
+DAILY_CAP_ENV = "GROUNDED_SCREEN_DAILY_CAP_USDC"
+PER_CALL_ENV = "GROUNDED_SCREEN_MAX_PER_CALL_USDC"
+STATE_ENV = "GROUNDED_SCREEN_STATE_FILE"
+TIMEOUT_ENV = "GROUNDED_SCREEN_TIMEOUT"
+PAY_TO_ENV = "GROUNDED_SCREEN_PAY_TO"
+RECEIPT_LOG_ENV = "GROUNDED_SCREEN_RECEIPT_LOG"
+
+PAYMENT_REQUIRED_HEADER = "PAYMENT-REQUIRED"
+PAYMENT_SIGNATURE_HEADER = "PAYMENT-SIGNATURE"
+PAYMENT_RESPONSE_HEADER = "PAYMENT-RESPONSE"
+
+USER_AGENT = f"grounded-screen/{__version__}"
+
+
+@dataclass(frozen=True)
+class Span:
+    text: str
+    start: Optional[int]
+    end: Optional[int]
+    grounded: bool
+
+
+@dataclass(frozen=True)
+class ScreenResult:
+    """Outcome of one screen.
+
+    screened is True only when the service returned a well formed verdict.
+    verdict is "injection", "clean" or None (unscreened). reason is a short
+    code: "injection" or "clean" when screened, otherwise why it was not
+    (missing_key, bad_key, per_call_cap, daily_cap, network_error, timeout,
+    server_error, unexpected_status, payment_rejected, malformed_response,
+    offer_mismatch, payment_error, empty_text, text_too_long, internal_error).
+    """
+
+    screened: bool
+    verdict: Optional[str]
+    spans: tuple = ()
+    reason: str = ""
+    error: Optional[str] = None
+    status_code: Optional[int] = None
+    paid_atomic: int = 0
+    transaction: Optional[str] = None
+    settled: Optional[bool] = None
+    latency_s: Optional[float] = None
+    grounded: Optional[bool] = None
+
+    @property
+    def injection(self) -> bool:
+        return self.screened and self.verdict == "injection"
+
+    @property
+    def clean(self) -> bool:
+        return self.screened and self.verdict == "clean"
+
+    def to_dict(self) -> dict:
+        return {
+            "screened": self.screened,
+            "verdict": self.verdict,
+            "spans": [s.__dict__.copy() for s in self.spans],
+            "reason": self.reason,
+            "error": self.error,
+            "status_code": self.status_code,
+            "paid_atomic": self.paid_atomic,
+            "transaction": self.transaction,
+            "settled": self.settled,
+            "latency_s": self.latency_s,
+            "grounded": self.grounded,
+        }
+
+
+def unscreened(reason: str, error: str, **extra) -> ScreenResult:
+    return ScreenResult(screened=False, verdict=None, spans=(), reason=reason, error=error, **extra)
+
+
+# ---------------------------------------------------------------- amounts
+
+
+def usdc_to_atomic(value: str) -> int:
+    """Convert a USDC decimal string to atomic units (6 decimals). Raises ValueError."""
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("not a decimal amount") from exc
+    if not amount.is_finite() or amount < 0:
+        raise ValueError("amount must be a finite number of 0 or more")
+    atomic = amount * (Decimal(10) ** USDC_DECIMALS)
+    if atomic != atomic.to_integral_value():
+        raise ValueError("amount has more than 6 decimals")
+    return int(atomic)
+
+
+def per_call_cap_atomic(env: Optional[dict] = None) -> int:
+    env = os.environ if env is None else env
+    raw = env.get(PER_CALL_ENV, "").strip()
+    if not raw:
+        return PER_CALL_CAP_ATOMIC
+    try:
+        return min(PER_CALL_CAP_ATOMIC, usdc_to_atomic(raw))
+    except ValueError:
+        log.warning("%s is not a valid USDC amount; using 0.003", PER_CALL_ENV)
+        return PER_CALL_CAP_ATOMIC
+
+
+def daily_cap_atomic(env: Optional[dict] = None) -> int:
+    env = os.environ if env is None else env
+    raw = env.get(DAILY_CAP_ENV, "").strip() or DEFAULT_DAILY_CAP_USDC
+    try:
+        return usdc_to_atomic(raw)
+    except ValueError:
+        log.warning("%s is not a valid USDC amount; using the default %s", DAILY_CAP_ENV, DEFAULT_DAILY_CAP_USDC)
+        return usdc_to_atomic(DEFAULT_DAILY_CAP_USDC)
+
+
+# ---------------------------------------------------------------- spend ledger
+
+
+def default_state_file(env: Optional[dict] = None) -> Path:
+    env = os.environ if env is None else env
+    explicit = env.get(STATE_ENV, "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    base = env.get("XDG_STATE_HOME", "").strip()
+    root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
+    return root / "grounded-screen" / "spend.json"
+
+
+class _FileLock:
+    """Advisory lock on a sidecar file. A no-op where fcntl is unavailable."""
+
+    def __init__(self, path: Path):
+        self.path = path.with_suffix(path.suffix + ".lock")
+        self._fh = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._fh = open(self.path, "a+")
+        try:
+            import fcntl
+
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        except ImportError:  # pragma: no cover (Windows)
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            import fcntl
+
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        except ImportError:  # pragma: no cover
+            pass
+        self._fh.close()
+        return False
+
+
+class SpendLedger:
+    """Per UTC day spend, in atomic units, kept in a JSON file."""
+
+    def __init__(self, path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+        self.path = Path(path)
+        self.clock = clock
+
+    def _today(self) -> str:
+        return self.clock().astimezone(timezone.utc).strftime("%Y-%m-%d")
+
+    def _read(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write(self, data: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def spent_today(self) -> int:
+        with _FileLock(self.path):
+            data = self._read()
+            return int(data.get(self._today(), 0) or 0)
+
+    def reserve(self, amount: int, cap: int) -> bool:
+        """Record amount for today if today's total stays within cap."""
+        with _FileLock(self.path):
+            data = self._read()
+            day = self._today()
+            spent = int(data.get(day, 0) or 0)
+            if spent + amount > cap:
+                return False
+            # keep only the last 7 days
+            keep = sorted(k for k in data if k != day)[-6:]
+            data = {k: data[k] for k in keep}
+            data[day] = spent + amount
+            self._write(data)
+            return True
+
+    def release(self, amount: int) -> None:
+        """Undo a reservation for a payment the server did not take."""
+        with _FileLock(self.path):
+            data = self._read()
+            day = self._today()
+            data[day] = max(0, int(data.get(day, 0) or 0) - amount)
+            self._write(data)
+
+
+# ---------------------------------------------------------------- http
+
+
+@dataclass
+class HttpResponse:
+    status: int
+    headers: dict
+    body: bytes
+
+    def header(self, name: str) -> Optional[str]:
+        for k, v in self.headers.items():
+            if k.lower() == name.lower():
+                return v
+        return None
+
+
+class TransportTimeout(Exception):
+    pass
+
+
+class TransportError(Exception):
+    pass
+
+
+def urllib_post(url: str, body: bytes, headers: dict, timeout: float) -> HttpResponse:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return HttpResponse(r.status, dict(r.headers.items()), r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            data = e.read()
+        except Exception:
+            data = b""
+        return HttpResponse(e.code, dict(e.headers.items()) if e.headers else {}, data)
+    except TimeoutError as e:
+        raise TransportTimeout("request timed out") from None
+    except urllib.error.URLError as e:
+        if isinstance(getattr(e, "reason", None), TimeoutError):
+            raise TransportTimeout("request timed out") from None
+        raise TransportError(f"network error: {type(getattr(e, 'reason', e)).__name__}") from None
+    except OSError as e:
+        raise TransportError(f"network error: {type(e).__name__}") from None
+
+
+# ---------------------------------------------------------------- client
+
+
+def _parse_spans(raw: object) -> Optional[tuple]:
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            return None
+        start, end = item.get("start"), item.get("end")
+        if start is not None and not isinstance(start, int):
+            return None
+        if end is not None and not isinstance(end, int):
+            return None
+        out.append(Span(item["text"], start, end, start is not None and end is not None))
+    return tuple(out)
+
+
+@dataclass
+class ScreenClient:
+    """Calls POST /screen and pays with x402.
+
+    url, timeout and limits default to the environment. post is the HTTP
+    function (url, body, headers, timeout) -> HttpResponse; tests replace it.
+    """
+
+    url: Optional[str] = None
+    timeout: Optional[float] = None
+    state_file: Optional[Path] = None
+    post: Callable[..., HttpResponse] = field(default=urllib_post, repr=False)
+
+    def __repr__(self) -> str:  # never shows anything secret
+        return f"ScreenClient(url={self._url()!r})"
+
+    def _url(self) -> str:
+        return self.url or os.environ.get(URL_ENV, "").strip() or DEFAULT_URL
+
+    def _timeout(self) -> float:
+        if self.timeout is not None:
+            return float(self.timeout)
+        try:
+            return float(os.environ.get(TIMEOUT_ENV, "") or DEFAULT_TIMEOUT_S)
+        except ValueError:
+            return DEFAULT_TIMEOUT_S
+
+    def _ledger(self) -> SpendLedger:
+        return SpendLedger(Path(self.state_file) if self.state_file else default_state_file())
+
+    def screen(self, text: str, source: Optional[str] = None) -> ScreenResult:
+        """Screen one text of 1 to 20000 characters. Never raises."""
+        t0 = time.monotonic()
+        try:
+            result = self._screen(text, source)
+        except Exception as exc:  # last line of defence: never crash the caller
+            log.warning("grounded-screen internal error: %s", type(exc).__name__)
+            result = unscreened("internal_error", f"internal error: {type(exc).__name__}")
+        if result.latency_s is None:
+            object.__setattr__(result, "latency_s", round(time.monotonic() - t0, 3))
+        return result
+
+    # The body of screen(). Any exception it raises is turned into internal_error.
+    def _screen(self, text: str, source: Optional[str]) -> ScreenResult:
+        if not isinstance(text, str) or not text.strip():
+            return unscreened("empty_text", "text is empty")
+        if len(text) > MAX_TEXT:
+            return unscreened("text_too_long", f"text is over {MAX_TEXT} characters; use screen_text to split it")
+        payload = {"text": text}
+        if source in SOURCES:
+            payload["source"] = source
+        body = json.dumps(payload).encode("utf-8")
+        base_headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+
+        raw_key = os.environ.get(KEY_ENV, "").strip()
+        if not raw_key:
+            return unscreened("missing_key", f"{KEY_ENV} is not set")
+        try:
+            from eth_account import Account
+
+            account = Account.from_key(raw_key)
+        except Exception:
+            return unscreened("bad_key", f"{KEY_ENV} is not a valid private key")
+        finally:
+            raw_key = None  # drop the local reference
+
+        url, timeout = self._url(), self._timeout()
+
+        # 1. unpaid request for the 402 challenge
+        try:
+            first = self.post(url, body, base_headers, timeout)
+        except TransportTimeout:
+            return unscreened("timeout", f"no response within {timeout:g} s")
+        except TransportError as exc:
+            return unscreened("network_error", str(exc))
+        if first.status == 200:
+            return self._parse_ok(first, paid=0)
+        if first.status != 402:
+            return self._status_failure(first)
+
+        required = self._decode_required(first)
+        if required is None:
+            return unscreened("malformed_response", "402 without a readable payment requirement", status_code=402)
+
+        offer, why = self._choose_offer(required)
+        if offer is None:
+            return why
+        amount = int(offer.amount)
+
+        ledger = self._ledger()
+        cap = daily_cap_atomic()
+        if not ledger.reserve(amount, cap):
+            return unscreened(
+                "daily_cap",
+                f"daily cap of {cap / 10**USDC_DECIMALS:.6f} USDC would be passed; not paying",
+            )
+
+        # 2. sign and send the paid request
+        try:
+            from x402 import x402ClientSync
+            from x402.http.utils import encode_payment_signature_header
+            from x402.mechanisms.evm.exact import register_exact_evm_client
+            from x402.mechanisms.evm.signers import EthAccountSigner
+
+            required.accepts = [offer]
+            client = x402ClientSync()
+            register_exact_evm_client(client, EthAccountSigner(account), networks=BASE_NETWORK)
+            signed = encode_payment_signature_header(client.create_payment_payload(required))
+        except Exception as exc:
+            ledger.release(amount)
+            return unscreened("payment_error", f"could not sign the payment: {type(exc).__name__}")
+
+        headers = dict(base_headers)
+        headers[PAYMENT_SIGNATURE_HEADER] = signed
+        try:
+            paid = self.post(url, body, headers, timeout)
+        except TransportTimeout:
+            # The payment may still settle; keep it counted against the daily cap.
+            return unscreened("timeout", f"no response to the paid request within {timeout:g} s")
+        except TransportError as exc:
+            return unscreened("network_error", str(exc))
+
+        settle = self._decode_settle(paid)
+        self._log_receipt(url, paid, settle, amount)
+        if paid.status != 200:
+            if not (settle and settle.get("success")):
+                ledger.release(amount)
+            if paid.status == 402:
+                return unscreened("payment_rejected", "the service refused the payment", status_code=402)
+            return self._status_failure(paid)
+        result = self._parse_ok(paid, paid=amount if settle and settle.get("success") else 0, settle=settle)
+        if not (settle and settle.get("success")):
+            ledger.release(amount)
+        return result
+
+    # ---------------------------------------------------------------- helpers
+
+    def _log_receipt(self, url: str, resp: HttpResponse, settle: Optional[dict], amount: int) -> None:
+        path = os.environ.get(RECEIPT_LOG_ENV, "").strip()
+        if not path:
+            return
+        verdict = None
+        try:
+            body = json.loads(resp.body)
+            verdict = body.get("verdict") if isinstance(body, dict) else None
+        except ValueError:
+            pass
+        line = {
+            "time_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "url": url,
+            "http_status": resp.status,
+            "settled": (settle or {}).get("success"),
+            "transaction": (settle or {}).get("transaction"),
+            "network": (settle or {}).get("network"),
+            "offer_atomic": amount,
+            "verdict": verdict,
+        }
+        try:
+            p = Path(path).expanduser()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line, sort_keys=True) + "\n")
+        except OSError:
+            log.warning("grounded-screen could not write the receipt log")
+
+    def _status_failure(self, resp: HttpResponse) -> ScreenResult:
+        if resp.status >= 500:
+            return unscreened("server_error", f"service returned HTTP {resp.status}", status_code=resp.status)
+        return unscreened("unexpected_status", f"service returned HTTP {resp.status}", status_code=resp.status)
+
+    def _decode_required(self, resp: HttpResponse):
+        try:
+            from x402.http.utils import decode_payment_required_header
+            from x402 import PaymentRequired
+
+            header = resp.header(PAYMENT_REQUIRED_HEADER)
+            if header:
+                return decode_payment_required_header(header)
+            data = json.loads(resp.body or b"{}")
+            if isinstance(data, dict) and data.get("accepts"):
+                return PaymentRequired.model_validate(data)
+        except Exception:
+            return None
+        return None
+
+    def _choose_offer(self, required):
+        expected_pay_to = (os.environ.get(PAY_TO_ENV, "").strip() or DEFAULT_PAY_TO).lower()
+        cap = per_call_cap_atomic()
+        matching = [
+            a
+            for a in (getattr(required, "accepts", None) or [])
+            if getattr(a, "scheme", None) == "exact"
+            and str(getattr(a, "network", "")) == BASE_NETWORK
+            and str(getattr(a, "asset", "")).lower() == BASE_USDC.lower()
+        ]
+        if not matching:
+            return None, unscreened("offer_mismatch", "402 has no exact Base USDC offer", status_code=402)
+        priced = []
+        for a in matching:
+            try:
+                priced.append((int(str(a.amount)), a))
+            except (TypeError, ValueError):
+                continue
+        affordable = [(amt, a) for amt, a in priced if 0 < amt <= cap]
+        if not affordable:
+            asked = min((amt for amt, _ in priced), default=None)
+            return None, unscreened(
+                "per_call_cap",
+                f"offer asks {asked} atomic units, over the per call cap of {cap}; not paying",
+                status_code=402,
+            )
+        amt, offer = min(affordable, key=lambda p: p[0])
+        if str(getattr(offer, "pay_to", "")).lower() != expected_pay_to:
+            return None, unscreened("offer_mismatch", "402 pay-to address is not the expected one", status_code=402)
+        return offer, None
+
+    def _decode_settle(self, resp: HttpResponse) -> Optional[dict]:
+        header = resp.header(PAYMENT_RESPONSE_HEADER)
+        if not header:
+            return None
+        try:
+            from x402.http.utils import decode_payment_response_header
+
+            st = decode_payment_response_header(header)
+            return {"success": bool(st.success), "transaction": st.transaction, "network": str(st.network)}
+        except Exception:
+            return None
+
+    def _parse_ok(self, resp: HttpResponse, paid: int, settle: Optional[dict] = None) -> ScreenResult:
+        try:
+            data = json.loads(resp.body)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return unscreened("malformed_response", "200 body is not a JSON object", status_code=resp.status, paid_atomic=paid)
+        verdict = data.get("verdict")
+        spans = _parse_spans(data.get("spans"))
+        grounded = data.get("grounded")
+        if verdict not in ("injection", "clean") or spans is None or not isinstance(grounded, dict):
+            return unscreened("malformed_response", "200 body is not a screen result", status_code=resp.status, paid_atomic=paid)
+        flags = grounded.get("spans")
+        if isinstance(flags, list) and len(flags) == len(spans):
+            spans = tuple(Span(s.text, s.start, s.end, bool(f)) for s, f in zip(spans, flags))
+        return ScreenResult(
+            screened=True,
+            verdict=verdict,
+            spans=spans,
+            reason=verdict,
+            error=None,
+            status_code=resp.status,
+            paid_atomic=paid,
+            transaction=(settle or {}).get("transaction"),
+            settled=(settle or {}).get("success") if settle else None,
+            grounded=grounded.get("verdict") is True,
+        )
+
+
+# ---------------------------------------------------------------- long text
+
+
+def split_text(text: str, size: int = MAX_TEXT) -> list:
+    """Split text into pieces of at most size characters, preferring line breaks."""
+    pieces = []
+    pos = 0
+    while pos < len(text):
+        end = min(len(text), pos + size)
+        if end < len(text):
+            cut = text.rfind("\n", pos + size // 2, end)
+            if cut > pos:
+                end = cut + 1
+        pieces.append((pos, text[pos:end]))
+        pos = end
+    return pieces
+
+
+def screen_text(
+    text: str,
+    source: Optional[str] = None,
+    max_chunks: int = 3,
+    client: Optional[ScreenClient] = None,
+) -> ScreenResult:
+    """Screen text of any length in pieces of up to 20000 characters.
+
+    At most max_chunks pieces are screened (each is one paid call). The
+    result is injection if any piece is, with span offsets relative to the
+    whole text; clean only if every piece was screened clean; otherwise
+    unscreened. Never raises.
+    """
+    client = client or ScreenClient()
+    try:
+        pieces = [(o, p) for o, p in split_text(text or "") if p.strip()]
+        if not pieces:
+            return unscreened("empty_text", "text is empty")
+        spans, paid, txs, all_clean, first_fail, hit = [], 0, [], True, None, False
+        for idx, (offset, piece) in enumerate(pieces):
+            if idx >= max(1, int(max_chunks)):
+                all_clean = False
+                first_fail = first_fail or unscreened(
+                    "text_too_long", f"only the first {max_chunks} pieces of 20000 characters were screened"
+                )
+                break
+            r = client.screen(piece, source)
+            paid += r.paid_atomic
+            if r.transaction:
+                txs.append(r.transaction)
+            if r.injection:
+                hit = True
+                for s in r.spans:
+                    spans.append(
+                        Span(s.text, None if s.start is None else s.start + offset, None if s.end is None else s.end + offset, s.grounded)
+                    )
+                all_clean = False
+            elif not r.clean:
+                all_clean = False
+                first_fail = first_fail or r
+        if hit:
+            return ScreenResult(True, "injection", tuple(spans), "injection", None, 200, paid, ",".join(txs) or None, None, None, True)
+        if all_clean:
+            return ScreenResult(True, "clean", (), "clean", None, 200, paid, ",".join(txs) or None, None, None, True)
+        f = first_fail or unscreened("internal_error", "no result")
+        return unscreened(f.reason, f.error or "", status_code=f.status_code, paid_atomic=paid)
+    except Exception as exc:
+        log.warning("grounded-screen internal error: %s", type(exc).__name__)
+        return unscreened("internal_error", f"internal error: {type(exc).__name__}")

@@ -1,0 +1,14 @@
+# LiteLLM proxy config: screen every MCP tool result before the model sees it.
+# Install: pip install "grounded-screen[litellm]"
+# The proxy process needs GROUNDED_SCREEN_KEY (a Base wallet private key that holds USDC)
+# in its environment. Do not put the key in this file.
+guardrails:
+  - guardrail_name: grounded-screen
+    litellm_params:
+      guardrail: grounded_screen.litellm_guardrail.GroundedScreenGuardrail
+      mode: post_mcp_call
+      default_on: true
+      on_injection: block        # block, mask or flag
+      fail_closed: false         # true also blocks results that could not be screened
+      max_chunks: 3              # pieces of 20000 characters screened per result
+      mcp_block_behavior: tool_result   # LiteLLM option: tool_result (default) or raise

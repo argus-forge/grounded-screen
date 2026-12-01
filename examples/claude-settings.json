@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^(WebFetch|WebSearch|mcp__.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "grounded-screen-claude-hook",
+            "timeout": 90,
+            "statusMessage": "Screening the tool result for prompt injection"
+          }
+        ]
+      }
+    ]
+  }
+}

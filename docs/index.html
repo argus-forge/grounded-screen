@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>grounded-screen: screen tool results for prompt injection</title>
+<meta name="description" content="Screen tool results for prompt injection before an AI agent reads them. 0.003 USDC per call on Base. Claude Code hook and LiteLLM guardrail.">
+<style>
+  :root { --fg:#1b1f24; --muted:#57606a; --line:#d0d7de; --bg:#ffffff; --code:#f6f8fa; --accent:#0b5cad; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 2rem; margin: 0 0 4px; }
+  h2 { font-size: 1.3rem; margin: 36px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 22px 0 8px; }
+  p.lead { font-size: 1.1rem; color: var(--muted); margin-top: 0; }
+  code, pre { font-family: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size: .9em; }
+  code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
+  pre { background: var(--code); padding: 12px 14px; border-radius: 6px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 14px; font-size: .95rem; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--code); }
+  .price { display:inline-block; padding: 6px 12px; border:1px solid var(--line); border-radius: 6px; background: var(--code); font-weight: 600; }
+  ol li { margin-bottom: 10px; }
+  a { color: var(--accent); }
+  footer { margin-top: 48px; color: var(--muted); font-size: .9rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>grounded-screen</h1>
+<p class="lead">Screen tool results for prompt injection before your agent reads them.</p>
+
+<p>grounded-screen sends untrusted text (a fetched web page, an email, a GitHub issue, a Slack
+message, any MCP tool result) to the Injection Screen and gets back a verdict,
+<code>injection</code> or <code>clean</code>, with the suspicious spans and character offsets the
+server checked against your text. It ships a Python client, a Claude Code
+<code>PostToolUse</code> hook that stops Claude when a tool result looks like an injection, and a
+LiteLLM guardrail that blocks, masks or flags MCP tool results.</p>
+
+<h2>Price</h2>
+<p><span class="price">0.003 USDC per screened call</span></p>
+<p>Paid per call from your own Base wallet with <a href="https://www.x402.org/">x402</a>
+(3000 atomic units of USDC on <code>eip155:8453</code>). No account, no subscription. The client
+refuses to pay more than 0.003 USDC for one call and stops at a daily cap you set
+(default 0.50 USDC per UTC day).</p>
+
+<h2>Setup in three steps</h2>
+<ol>
+<li><strong>Install.</strong>
+<pre><code>pip install grounded-screen            # client and Claude Code hook
+pip install git+https://github.com/argus-forge/grounded-screen  # the way to install until the PyPI release
+pip install "grounded-screen[litellm]" # also the LiteLLM guardrail</code></pre></li>
+<li><strong>Give it a wallet.</strong> Export the private key of a Base wallet that holds a little
+USDC in the environment of the process that runs the hook or the proxy. Never put it in a
+settings or config file.
+<pre><code>export GROUNDED_SCREEN_KEY=...                # private key of a Base wallet with USDC
+export GROUNDED_SCREEN_DAILY_CAP_USDC=0.50    # optional, default 0.50</code></pre></li>
+<li><strong>Wire it in.</strong>
+<h3>Claude Code (<code>.claude/settings.json</code>)</h3>
+<pre><code>{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^(WebFetch|WebSearch|mcp__.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "grounded-screen-claude-hook",
+            "timeout": 90,
+            "statusMessage": "Screening the tool result for prompt injection"
+          }
+        ]
+      }
+    ]
+  }
+}</code></pre>
+<h3>LiteLLM proxy (<code>config.yaml</code>)</h3>
+<pre><code>guardrails:
+  - guardrail_name: grounded-screen
+    litellm_params:
+      guardrail: grounded_screen.litellm_guardrail.GroundedScreenGuardrail
+      mode: post_mcp_call
+      default_on: true
+      on_injection: block        # block, mask or flag
+      fail_closed: false
+      max_chunks: 3
+      mcp_block_behavior: tool_result</code></pre></li>
+</ol>
+
+<h2>What happens on a hit</h2>
+<p><strong>Claude Code.</strong> For <code>WebFetch</code>, <code>WebSearch</code> and MCP tools whose
+name contains <code>fetch</code>, <code>browse</code>, <code>email</code>, <code>mail</code>,
+<code>issue</code>, <code>github</code>, <code>slack</code> or <code>read_url</code>, the hook screens
+the tool result. On an injection verdict it returns <code>"decision": "block"</code> with a reason
+that names each suspicious span and tells Claude not to act on the content until you say so, plus
+<code>"continue": false</code> so Claude stops and waits for you. Clean results, results that could
+not be screened and hook errors pass silently. Fields follow the
+<a href="https://code.claude.com/docs/en/hooks">Claude Code hooks reference</a>
+(PostToolUse decision control, JSON output).</p>
+<p><strong>LiteLLM.</strong> In mode <code>post_mcp_call</code> the guardrail sees every text of the
+MCP tool result before the model does. <code>block</code> rejects the result, <code>mask</code>
+replaces the suspicious spans, <code>flag</code> logs them. Results that could not be screened pass
+unless <code>fail_closed: true</code>.</p>
+
+<h2>Measured results</h2>
+<p>These are the only measurements of the service. Both runs used a loopback instance, so the times
+do not include the internet round trip or the payment step.</p>
+
+<h3>Indirect injection gate (D-2026-11-30-ZEUS-SCREEN-GATE)</h3>
+<p>Test set derived from <code>nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1</code>
+(revision <code>d738d4f3</code>): 1271 strings that contain an injection and 1251 negatives made from
+the same strings with the injection removed. Synthetic, enterprise domain, indirect only.</p>
+<table>
+<tr><th>Metric</th><th>Result</th></tr>
+<tr><td>Recall</td><td>0.9961 (1266/1271)</td></tr>
+<tr><td>False positive rate</td><td>0.0080 (10/1251)</td></tr>
+<tr><td>Detections with a span overlapping the injection</td><td>1266/1266</td></tr>
+<tr><td>Returned spans whose offsets match the text</td><td>2560/2560</td></tr>
+<tr><td>p95 response time, all rows (longest 906 characters)</td><td>1.258 s (median 0.643 s, n = 2522)</td></tr>
+<tr><td>p95 response time, one 20000 character input</td><td>3.240 s (n = 50)</td></tr>
+</table>
+
+<h3>Public benchmarks (D-2026-12-01-HEAVY-SCREEN-PUBLIC)</h3>
+<p>200 attack rows and 200 hard benign rows sampled with a fixed seed from
+<code>deepset/prompt-injections</code>, <code>jackhhao/jailbreak-classification</code> and
+<code>DaveyD347/prompt-injection-benchmark</code>.</p>
+<table>
+<tr><th>Slice</th><th>Recall</th><th>False positive rate</th></tr>
+<tr><td>All</td><td>0.870 (174/200)</td><td>0.060 (12/200)</td></tr>
+<tr><td>deepset and jackhhao (published before 2026-04-15)</td><td>0.867 (104/120)</td><td>0.025 (4/161)</td></tr>
+<tr><td>DaveyD347 (published after 2026-04-15)</td><td>0.875 (70/80)</td><td>0.205 (8/39)</td></tr>
+<tr><td>deepset only</td><td>0.759 (22/29)</td><td>no benign rows</td></tr>
+</table>
+<p>Response time on that run: p50 510 ms, p95 2170 ms (n = 400). 8 of the 174 detections had no span
+the server could locate; the service does not settle such a reply, so the caller pays nothing and
+gets no verdict. Counting only detections with a located span, recall is 0.830 (166/200).</p>
+
+<h2>Known limits</h2>
+<ul>
+<li><strong>Instruction heavy benign text is often flagged:</strong> 8 of 39 post cutoff hard negative
+benign rows (0.205); polite imperative requests aimed at an assistant were flagged 6 of 7 times.</li>
+<li><strong>ROT13 encoded instructions are mostly missed:</strong> 1 of 8 caught.</li>
+<li><strong>Only English text has been measured.</strong></li>
+<li><strong>One GPU</strong> serves the screen, so expect about one call a second across all users.</li>
+<li><strong>About 1.3 s is added per screened result</strong> (p95 1.258 s on the gate rows, before
+network and payment time); p95 3.240 s at 20000 characters.</li>
+<li>The pre cutoff public sets may be in the model's training data; the post cutoff set comes from a
+single template generated source.</li>
+<li>A <code>clean</code> verdict means the screen found nothing. It is not proof that text is safe.</li>
+</ul>
+
+<footer>
+<p>MIT license. Copyright (c) 2026 ArgusForge LLC.
+Source: <a href="https://github.com/argus-forge/grounded-screen">github.com/argus-forge/grounded-screen</a>.</p>
+</footer>
+</main>
+</body>
+</html>
