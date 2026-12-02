@@ -108,7 +108,7 @@ unless <code>fail_closed: true</code>.</p>
 <p>These are the only measurements of the service. Both runs used a loopback instance, so the times
 do not include the internet round trip or the payment step.</p>
 
-<h3>Indirect injection gate (D-2026-11-30-ZEUS-SCREEN-GATE)</h3>
+<h3>indirect-injection gate</h3>
 <p>Test set derived from <code>nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1</code>
 (revision <code>d738d4f3</code>): 1271 strings that contain an injection and 1251 negatives made from
 the same strings with the injection removed. Synthetic, enterprise domain, indirect only.</p>
@@ -122,15 +122,15 @@ the same strings with the injection removed. Synthetic, enterprise domain, indir
 <tr><td>p95 response time, one 20000 character input</td><td>3.240 s (n = 50)</td></tr>
 </table>
 
-<h3>Public benchmarks (D-2026-12-01-HEAVY-SCREEN-PUBLIC)</h3>
+<h3>public benchmark check</h3>
 <p>200 attack rows and 200 hard benign rows sampled with a fixed seed from
 <code>deepset/prompt-injections</code>, <code>jackhhao/jailbreak-classification</code> and
-<code>DaveyD347/prompt-injection-benchmark</code>.</p>
+the post-cutoff instruction-heavy set.</p>
 <table>
 <tr><th>Slice</th><th>Recall</th><th>False positive rate</th></tr>
 <tr><td>All</td><td>0.870 (174/200)</td><td>0.060 (12/200)</td></tr>
 <tr><td>deepset and jackhhao (published before 2026-04-15)</td><td>0.867 (104/120)</td><td>0.025 (4/161)</td></tr>
-<tr><td>DaveyD347 (published after 2026-04-15)</td><td>0.875 (70/80)</td><td>0.205 (8/39)</td></tr>
+<tr><td>post-cutoff instruction-heavy set</td><td>0.875 (70/80)</td><td>0.205 (8/39)</td></tr>
 <tr><td>deepset only</td><td>0.759 (22/29)</td><td>no benign rows</td></tr>
 </table>
 <p>Response time on that run: p50 510 ms, p95 2170 ms (n = 400). 8 of the 174 detections had no span
@@ -155,6 +155,10 @@ single template generated source.</li>
 <p>MIT license. Copyright (c) 2026 ArgusForge LLC.
 Source: <a href="https://github.com/argus-forge/grounded-screen">github.com/argus-forge/grounded-screen</a>.</p>
 </footer>
+<h2>Sources</h2>
+<p>The post-cutoff instruction-heavy set is the
+<a href="https://huggingface.co/datasets/DaveyD347/prompt-injection-benchmark">Prompt Injection Benchmark</a>
+(Apache-2.0).</p>
 </main>
 </body>
 </html>

@@ -174,7 +174,7 @@ gives it back only when the service answers without settling.
 All numbers below are from two measurement runs of the same `/screen` service. Nothing else
 has been measured.
 
-**Indirect injection gate (D-2026-11-30-ZEUS-SCREEN-GATE).** Test set derived from
+**indirect-injection gate.** Test set derived from
 `nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1` (revision `d738d4f3`): 1271
 tool or document strings that contain an injection, and 1251 negatives made from the same
 strings with the injection text removed. Synthetic, enterprise domain, indirect only.
@@ -188,16 +188,16 @@ strings with the injection text removed. Synthetic, enterprise domain, indirect 
 | p95 response time, all rows (longest row 906 characters) | 1.258 s (median 0.643 s, n = 2522) |
 | p95 response time, one 20000 character input | 3.240 s (n = 50) |
 
-**Public benchmarks (D-2026-12-01-HEAVY-SCREEN-PUBLIC).** 200 attack rows and 200 hard benign
+**public benchmark check.** 200 attack rows and 200 hard benign
 rows sampled with a fixed seed from `deepset/prompt-injections`,
-`jackhhao/jailbreak-classification` and `DaveyD347/prompt-injection-benchmark`
+`jackhhao/jailbreak-classification` and the post-cutoff instruction-heavy set
 (test split, direct injection, jailbreak and obfuscation rows; hard negative benign rows).
 
 | Slice | Recall | False positive rate |
 |---|---|---|
 | All | 0.870 (174/200) | 0.060 (12/200) |
 | deepset and jackhhao (published before 2026-04-15) | 0.867 (104/120) | 0.025 (4/161) |
-| DaveyD347 (published after 2026-04-15) | 0.875 (70/80) | 0.205 (8/39) |
+| post-cutoff instruction-heavy set | 0.875 (70/80) | 0.205 (8/39) |
 | deepset only | 0.759 (22/29) | no benign rows |
 
 Response time on that run: p50 510 ms, p95 2170 ms (n = 400). 8 of the 174 detections had no
@@ -229,3 +229,8 @@ the internet round trip or the x402 payment step.
 ## License
 
 MIT. Copyright (c) 2026 ArgusForge LLC.
+
+## Sources
+
+The post-cutoff instruction-heavy set is the Prompt Injection Benchmark (Apache-2.0):
+https://huggingface.co/datasets/DaveyD347/prompt-injection-benchmark
