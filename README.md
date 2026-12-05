@@ -25,7 +25,7 @@ cap you set (default 0.50 USDC per UTC day).
 
    ```bash
    pip install grounded-screen            # client and Claude Code hook
-   pip install git+https://github.com/argus-forge/grounded-screen  # the way to install until the PyPI release
+   pip install git+https://github.com/argus-forge/grounded-screen  # the way to install the latest unreleased code
    pip install "grounded-screen[litellm]" # also the LiteLLM guardrail
    ```
 
