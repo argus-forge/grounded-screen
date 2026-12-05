@@ -6,18 +6,26 @@ grounded-screen sends untrusted text (a fetched web page, an email, a GitHub iss
 message, any MCP tool result) to the Injection Screen at
 `https://extract.sentinelintel.org/screen` and gets back a verdict, `injection` or `clean`,
 plus the suspicious spans with character offsets the server checked against your text.
-It ships three pieces:
+The same package calls Grounded Extract at `https://extract.sentinelintel.org/extract`
+and returns the object and the grounded map the endpoint returned.
+It ships:
 
 * a small Python client that pays per call with [x402](https://www.x402.org/) on Base,
 * a Claude Code `PostToolUse` hook that stops Claude when a tool result looks like an injection,
-* a LiteLLM guardrail that blocks, masks or flags MCP tool results.
+* a LiteLLM guardrail that blocks, masks or flags MCP tool results,
+* LangChain tools for both paid routes, and a middleware that screens MCP tool results,
+* a FastMCP middleware that screens tool results on `on_call_tool`.
 
 ## Price
 
 0.003 USDC per screened call (3000 atomic units of USDC on Base, network `eip155:8453`),
 paid from your own wallet through x402. There is no account and no subscription.
-The client refuses to pay more than 0.003 USDC for one call and refuses to pass a daily
+The client refuses to pay more than 0.003 USDC for one screen call and refuses to pass a daily
 cap you set (default 0.50 USDC per UTC day).
+
+0.005 USDC per extract call (5000 atomic units). The client refuses to pay more than
+0.005 USDC for one extract call. Screen and extract share the daily cap and the same wallet key.
+`GROUNDED_SCREEN_MAX_PER_CALL_USDC` can lower either per-call ceiling and cannot raise either one.
 
 ## Setup in three steps
 
@@ -27,6 +35,8 @@ cap you set (default 0.50 USDC per UTC day).
    pip install grounded-screen            # client and Claude Code hook
    pip install git+https://github.com/argus-forge/grounded-screen  # the way to install the latest unreleased code
    pip install "grounded-screen[litellm]" # also the LiteLLM guardrail
+   pip install "grounded-screen[langchain]" # LangChain tools and MCP middleware
+   pip install "grounded-screen[fastmcp]"   # FastMCP middleware
    ```
 
 2. Give it a Base wallet that holds a little USDC. Put its private key in the environment of
@@ -130,6 +140,111 @@ Interface used, from LiteLLM 1.111.1: <https://docs.litellm.ai/docs/proxy/guardr
 line 228) and `litellm/proxy/guardrails/guardrail_registry.py`
 (`initialize_custom_guardrail`, line 910).
 
+## Extract
+
+`ExtractClient` calls `POST https://extract.sentinelintel.org/extract`. The body is
+`text` plus a flat JSON schema. The result's `object` and `grounded` are the object
+and the grounded map the endpoint returned. `extracted` is false when there is no
+object, including a network error, a timeout, a 5xx, or a cap hit, and the call does
+not raise. A schema that is not a JSON object is refused before any payment (`bad_schema`).
+
+Published limits: the schema is a flat object with `additionalProperties` false and at
+most 32 properties. `required` lists every property once. A property type is string,
+number, integer, boolean, or null. A property may include a description of at most 300
+characters. Text longer than 40000 characters is rejected. The example response on the
+extract site is a shape, not a recorded call.
+
+```python
+from grounded_screen import ExtractClient
+
+schema = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["invoice_number", "vendor", "date", "total", "currency", "due_date"],
+    "properties": {
+        "invoice_number": {"type": "string"},
+        "vendor": {"type": "string"},
+        "date": {"type": "string"},
+        "total": {"type": "number"},
+        "currency": {"type": "string"},
+        "due_date": {"type": "string"},
+    },
+}
+result = ExtractClient().extract(
+    "Invoice INV-20431 from Lakeside Paper Co., dated 2026-11-02, total 1284.50 USD, due 2026-12-02.",
+    schema,
+)
+if result.extracted:
+    print(result.object, result.grounded)
+else:
+    print("not extracted:", result.reason)  # never raises
+```
+
+Set `GROUNDED_EXTRACT_URL` only to point at a different extract endpoint. The key,
+the daily cap, and the per-call lowering variable are the same ones `/screen` uses.
+
+## LangChain
+
+Install `grounded-screen[langchain]`. `screen_tool()` and `extract_tool()` are LangChain
+tools, one for each paid route. `screen_mcp_middleware()` is an `AgentMiddleware` whose
+`wrap_tool_call` screens MCP tool results after the tool runs.
+
+* Tools are built with `@tool` (`langchain_core/tools/convert.py`, line 77, re-exported
+  by `langchain/tools/__init__.py`).
+* The interceptor follows the current replacement for `langchain-mcp-adapters` tool
+  interceptors: <https://docs.langchain.com/oss/python/migrate/langchain-mcp-adapters>
+  (section "Tool interceptors") and
+  <https://docs.langchain.com/oss/python/langchain/middleware/custom>.
+  `AgentMiddleware.wrap_tool_call` is `langchain/agents/middleware/types.py` line 676.
+  It returns a `ToolMessage`. Status `"error"` is the documented failed tool result
+  (same file, the example at line 739).
+* MCP provenance is `metadata["mcp"]` from `langchain/mcp/tools.py` `_tool_metadata`,
+  line 183 (the return is line 209). A tool without that key is not screened and costs nothing.
+* Pass the middleware to `create_agent(..., middleware=...)`
+  (`langchain/agents/factory.py` line 895).
+
+```python
+from langchain.agents import create_agent
+from grounded_screen.langchain_tools import extract_tool, screen_mcp_middleware, screen_tool
+
+agent = create_agent(
+    model,
+    tools=[screen_tool(), extract_tool()],
+    middleware=[screen_mcp_middleware(on_injection="block")],  # or "flag"
+)
+```
+
+`block` replaces the tool result with a `ToolMessage` of status `error` that does not
+include the tool text. `flag` keeps the text and adds one warning line. A result that
+could not be screened is returned unchanged. `extract_tool` takes `text` and `schema`
+(a flat JSON schema). The model field is not named `schema`, because that name already
+belongs to Pydantic's `BaseModel`.
+
+## FastMCP
+
+Install `grounded-screen[fastmcp]`. `grounded_screen_middleware()` returns a
+`fastmcp.server.middleware.Middleware` instance. Register it with `add_middleware`.
+It screens the tool result inside `on_call_tool`, after the tool has run.
+
+Interface: <https://gofastmcp.com/servers/middleware> (section `on_call_tool`).
+`Middleware.on_call_tool` is `fastmcp/server/middleware/middleware.py` line 239.
+`ToolError` is `fastmcp/exceptions.py` line 54. `ToolResult` is
+`fastmcp/tools/base.py` line 150. Text is read from `TextContent.text` the same way
+`fastmcp/server/middleware/response_limiting.py` does at line 166.
+`FastMCP.add_middleware` is `fastmcp/server/server.py` line 820.
+
+```python
+from fastmcp import FastMCP
+from grounded_screen.fastmcp_middleware import grounded_screen_middleware
+
+mcp = FastMCP("my-server")
+mcp.add_middleware(grounded_screen_middleware(on_injection="block"))  # or "flag"
+```
+
+`block` raises `ToolError` and does not include the tool text. `flag` appends one
+text block and returns the original content. A result that could not be screened is
+returned unchanged.
+
 ## Python client
 
 ```python
@@ -151,6 +266,8 @@ There is also a command line tool: `echo "some text" | grounded-screen`.
 `missing_key`, `bad_key`, `per_call_cap`, `daily_cap`, `network_error`, `timeout`,
 `server_error`, `unexpected_status`, `payment_rejected`, `malformed_response`,
 `offer_mismatch`, `payment_error`, `empty_text`, `text_too_long` or `internal_error`.
+`ExtractResult.extracted` is false for those same reasons, and also for `bad_schema`
+when the schema is not a JSON object. That refusal happens before any payment.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -159,7 +276,8 @@ There is also a command line tool: `echo "some text" | grounded-screen`.
 | `GROUNDED_SCREEN_MAX_PER_CALL_USDC` | `0.003` | Can lower the per call cap, never raise it. |
 | `GROUNDED_SCREEN_STATE_FILE` | `~/.local/state/grounded-screen/spend.json` | Daily spend ledger (also honors `XDG_STATE_HOME`). |
 | `GROUNDED_SCREEN_TIMEOUT` | `20` | Seconds per HTTP request. |
-| `GROUNDED_SCREEN_URL` | `https://extract.sentinelintel.org/screen` | Endpoint. |
+| `GROUNDED_SCREEN_URL` | `https://extract.sentinelintel.org/screen` | Screen endpoint. |
+| `GROUNDED_EXTRACT_URL` | `https://extract.sentinelintel.org/extract` | Extract endpoint. |
 | `GROUNDED_SCREEN_PAY_TO` | the service address | Pay-to address the 402 offer must name. |
 | `GROUNDED_SCREEN_RECEIPT_LOG` | none | If set, one JSON line per paid request: time, HTTP status, settled, transaction, amount, verdict. Never the key or the text. |
 | `GROUNDED_SCREEN_HOOK_MODE` | `stop` | `stop` or `warn` (Claude Code hook). |
@@ -207,6 +325,16 @@ detections with a located span, recall is 0.830 (166/200).
 
 Both runs were made on a loopback instance of the service, so the times above do not include
 the internet round trip or the x402 payment step.
+
+**Grounded Extract**, published at <https://extract.sentinelintel.org/>, measured on that
+service with no field descriptions:
+
+| Measurement | Result |
+|---|---|
+| Price | 0.005 USDC per call |
+| MASSIVE short commands | 481 of 500 fields exact |
+| VRDU registration forms | 491 of 600 fields matched |
+| Long-document misses, adjudicated cold on an earlier prompt before the abstain rule was added | projected 91.4 percent of 600 fields, 95 percent interval 88.2 to 94.5 |
 
 ## Known limits
 

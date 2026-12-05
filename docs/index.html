@@ -35,23 +35,31 @@
 <p>grounded-screen sends untrusted text (a fetched web page, an email, a GitHub issue, a Slack
 message, any MCP tool result) to the Injection Screen and gets back a verdict,
 <code>injection</code> or <code>clean</code>, with the suspicious spans and character offsets the
-server checked against your text. It ships a Python client, a Claude Code
-<code>PostToolUse</code> hook that stops Claude when a tool result looks like an injection, and a
-LiteLLM guardrail that blocks, masks or flags MCP tool results.</p>
+server checked against your text. The same package calls Grounded Extract and returns the
+object and the grounded map the endpoint returned. It ships a Python client, a Claude Code
+<code>PostToolUse</code> hook that stops Claude when a tool result looks like an injection, a
+LiteLLM guardrail that blocks, masks or flags MCP tool results, LangChain tools for both
+paid routes, and a FastMCP middleware that screens tool results on <code>on_call_tool</code>.</p>
 
 <h2>Price</h2>
-<p><span class="price">0.003 USDC per screened call</span></p>
+<p><span class="price">0.003 USDC per screened call</span>
+<span class="price">0.005 USDC per extract call</span></p>
 <p>Paid per call from your own Base wallet with <a href="https://www.x402.org/">x402</a>
-(3000 atomic units of USDC on <code>eip155:8453</code>). No account, no subscription. The client
-refuses to pay more than 0.003 USDC for one call and stops at a daily cap you set
-(default 0.50 USDC per UTC day).</p>
+(3000 atomic units of USDC on <code>eip155:8453</code> for a screen call, 5000 for an extract
+call). No account, no subscription. The client refuses to pay more than 0.003 USDC for one
+screen call and more than 0.005 USDC for one extract call, and stops at a daily cap you set
+(default 0.50 USDC per UTC day). Screen and extract share that cap and the same wallet key.
+<code>GROUNDED_SCREEN_MAX_PER_CALL_USDC</code> can lower either per-call ceiling and cannot
+raise either one.</p>
 
 <h2>Setup in three steps</h2>
 <ol>
 <li><strong>Install.</strong>
 <pre><code>pip install grounded-screen            # client and Claude Code hook
 pip install git+https://github.com/argus-forge/grounded-screen  # the way to install the latest unreleased code
-pip install "grounded-screen[litellm]" # also the LiteLLM guardrail</code></pre></li>
+pip install "grounded-screen[litellm]" # also the LiteLLM guardrail
+pip install "grounded-screen[langchain]" # LangChain tools and MCP middleware
+pip install "grounded-screen[fastmcp]"   # FastMCP middleware</code></pre></li>
 <li><strong>Give it a wallet.</strong> Export the private key of a Base wallet that holds a little
 USDC in the environment of the process that runs the hook or the proxy. Never put it in a
 settings or config file.
@@ -104,6 +112,85 @@ MCP tool result before the model does. <code>block</code> rejects the result, <c
 replaces the suspicious spans, <code>flag</code> logs them. Results that could not be screened pass
 unless <code>fail_closed: true</code>.</p>
 
+<h2>Extract</h2>
+<p><code>ExtractClient</code> calls <code>POST https://extract.sentinelintel.org/extract</code>
+with <code>text</code> and a flat JSON schema. <code>object</code> and <code>grounded</code> are
+the object and the grounded map the endpoint returned. <code>extracted</code> is false on a
+network error, a timeout, a 5xx, or a cap hit, and the call does not raise. A schema that is
+not a JSON object is refused before any payment.</p>
+<p>Published limits: a flat object, <code>additionalProperties</code> false, at most 32
+properties, <code>required</code> lists every property once, types string, number, integer,
+boolean, or null, a description of at most 300 characters, and text longer than 40000
+characters is rejected. The example response on the extract site is a shape, not a recorded
+call.</p>
+<pre><code>from grounded_screen import ExtractClient
+
+schema = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["invoice_number", "vendor", "date", "total", "currency", "due_date"],
+    "properties": {
+        "invoice_number": {"type": "string"},
+        "vendor": {"type": "string"},
+        "date": {"type": "string"},
+        "total": {"type": "number"},
+        "currency": {"type": "string"},
+        "due_date": {"type": "string"},
+    },
+}
+result = ExtractClient().extract(
+    "Invoice INV-20431 from Lakeside Paper Co., dated 2026-11-02, total 1284.50 USD, due 2026-12-02.",
+    schema,
+)</code></pre>
+
+<h2>LangChain</h2>
+<p>Install <code>grounded-screen[langchain]</code>. <code>screen_tool()</code> and
+<code>extract_tool()</code> are one tool per paid route. <code>screen_mcp_middleware()</code>
+is an <code>AgentMiddleware</code>. Its <code>wrap_tool_call</code> screens MCP tool results
+after the tool runs. Tools are built with <code>@tool</code>
+(<code>langchain_core/tools/convert.py</code> line 77). The interceptor follows the current
+replacement for langchain-mcp-adapters tool interceptors:
+<a href="https://docs.langchain.com/oss/python/migrate/langchain-mcp-adapters">migration note</a>,
+section "Tool interceptors", and
+<a href="https://docs.langchain.com/oss/python/langchain/middleware/custom">custom middleware</a>.
+<code>AgentMiddleware.wrap_tool_call</code> is <code>langchain/agents/middleware/types.py</code>
+line 676 and returns a <code>ToolMessage</code>. Status <code>error</code> is the documented
+failed tool result (same file, line 739). MCP provenance is <code>metadata["mcp"]</code> from
+<code>langchain/mcp/tools.py</code> <code>_tool_metadata</code> line 183 (return at line 209).
+A tool without that key is not screened. Pass the middleware to
+<code>create_agent(..., middleware=...)</code> (<code>langchain/agents/factory.py</code> line 895).</p>
+<pre><code>from langchain.agents import create_agent
+from grounded_screen.langchain_tools import extract_tool, screen_mcp_middleware, screen_tool
+
+agent = create_agent(
+    model,
+    tools=[screen_tool(), extract_tool()],
+    middleware=[screen_mcp_middleware(on_injection="block")],  # or "flag"
+)</code></pre>
+<p><code>block</code> replaces the tool result with a <code>ToolMessage</code> of status
+<code>error</code> that does not include the tool text. <code>flag</code> keeps the text and
+adds one warning line. A result that could not be screened is returned unchanged.</p>
+
+<h2>FastMCP</h2>
+<p>Install <code>grounded-screen[fastmcp]</code>. <code>grounded_screen_middleware()</code>
+returns a <code>Middleware</code> instance. Register it with <code>add_middleware</code>.
+It screens the tool result inside <code>on_call_tool</code>, after the tool has run.
+Interface: <a href="https://gofastmcp.com/servers/middleware">FastMCP middleware</a>,
+section <code>on_call_tool</code>. <code>Middleware.on_call_tool</code> is
+<code>fastmcp/server/middleware/middleware.py</code> line 239. <code>ToolError</code> is
+<code>fastmcp/exceptions.py</code> line 54. <code>ToolResult</code> is
+<code>fastmcp/tools/base.py</code> line 150. Text is read from <code>TextContent.text</code>
+the same way <code>response_limiting.py</code> does at line 166.
+<code>FastMCP.add_middleware</code> is <code>fastmcp/server/server.py</code> line 820.</p>
+<pre><code>from fastmcp import FastMCP
+from grounded_screen.fastmcp_middleware import grounded_screen_middleware
+
+mcp = FastMCP("my-server")
+mcp.add_middleware(grounded_screen_middleware(on_injection="block"))  # or "flag"</code></pre>
+<p><code>block</code> raises <code>ToolError</code> and does not include the tool text.
+<code>flag</code> appends one text block and returns the original content. A result that
+could not be screened is returned unchanged.</p>
+
 <h2>Measured results</h2>
 <p>These are the only measurements of the service. Both runs used a loopback instance, so the times
 do not include the internet round trip or the payment step.</p>
@@ -136,6 +223,18 @@ the post-cutoff instruction-heavy set.</p>
 <p>Response time on that run: p50 510 ms, p95 2170 ms (n = 400). 8 of the 174 detections had no span
 the server could locate; the service does not settle such a reply, so the caller pays nothing and
 gets no verdict. Counting only detections with a located span, recall is 0.830 (166/200).</p>
+
+<h3>Grounded Extract</h3>
+<p>Published at <a href="https://extract.sentinelintel.org/">extract.sentinelintel.org</a>,
+measured on that service with no field descriptions. The example response on that page is a
+shape, not a recorded call.</p>
+<table>
+<tr><th>Measurement</th><th>Result</th></tr>
+<tr><td>Price</td><td>0.005 USDC per call</td></tr>
+<tr><td>MASSIVE short commands</td><td>481 of 500 fields exact</td></tr>
+<tr><td>VRDU registration forms</td><td>491 of 600 fields matched</td></tr>
+<tr><td>Long-document misses, adjudicated cold on an earlier prompt before the abstain rule was added</td><td>projected 91.4 percent of 600 fields, 95 percent interval 88.2 to 94.5</td></tr>
+</table>
 
 <h2>Known limits</h2>
 <ul>

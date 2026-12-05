@@ -1,13 +1,14 @@
-"""Client for POST /screen, paid per call with x402 on Base.
+"""Clients for POST /screen and POST /extract, paid per call with x402 on Base.
 
 The private key is read from the GROUNDED_SCREEN_KEY environment variable at
 call time. It is never stored on the client, logged, or put in a result,
 exception message or repr.
 
 Spend limits:
-  * per call: the 402 offer must ask for at most 0.003 USDC (3000 atomic
-    units of Base USDC). GROUNDED_SCREEN_MAX_PER_CALL_USDC can lower this
-    cap, never raise it.
+  * per call: a /screen offer must ask for at most 0.003 USDC (3000 atomic
+    units). A /extract offer must ask for at most 0.005 USDC (5000 atomic
+    units). GROUNDED_SCREEN_MAX_PER_CALL_USDC can lower either cap, never
+    raise it. Both routes share the daily cap.
   * receipts: when GROUNDED_SCREEN_RECEIPT_LOG names a file, one JSON line
     per paid request is appended (time, url, HTTP status, settled,
     transaction, amount, verdict). It never holds the key or the text.
@@ -18,8 +19,8 @@ Spend limits:
     where the platform supports it.
 
 Every failure (missing key, cap hit, network error, timeout, 5xx, a response
-that is not a screen result) returns ScreenResult(screened=False, ...). The
-client never raises to its caller.
+that is not the result for that route) returns a result with screened or
+extracted set false. The client never raises to its caller.
 """
 from __future__ import annotations
 
@@ -44,14 +45,18 @@ BASE_NETWORK = "eip155:8453"
 BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 DEFAULT_PAY_TO = "0xf5e00B25443D446524Dbba13c01aBea3A6f17665"
 USDC_DECIMALS = 6
-PER_CALL_CAP_ATOMIC = 3000  # 0.003 USDC, the hard ceiling
+PER_CALL_CAP_ATOMIC = 3000  # 0.003 USDC, the hard ceiling for /screen
+EXTRACT_PER_CALL_CAP_ATOMIC = 5000  # 0.005 USDC, the hard ceiling for /extract
 DEFAULT_DAILY_CAP_USDC = "0.50"
 DEFAULT_TIMEOUT_S = 20.0
 MAX_TEXT = 20000
+MAX_EXTRACT_TEXT = 40000
 SOURCES = ("web", "email", "tool", "document")
 
 KEY_ENV = "GROUNDED_SCREEN_KEY"
 URL_ENV = "GROUNDED_SCREEN_URL"
+DEFAULT_EXTRACT_URL = "https://extract.sentinelintel.org/extract"
+EXTRACT_URL_ENV = "GROUNDED_EXTRACT_URL"
 DAILY_CAP_ENV = "GROUNDED_SCREEN_DAILY_CAP_USDC"
 PER_CALL_ENV = "GROUNDED_SCREEN_MAX_PER_CALL_USDC"
 STATE_ENV = "GROUNDED_SCREEN_STATE_FILE"
@@ -126,6 +131,50 @@ def unscreened(reason: str, error: str, **extra) -> ScreenResult:
     return ScreenResult(screened=False, verdict=None, spans=(), reason=reason, error=error, **extra)
 
 
+@dataclass(frozen=True)
+class ExtractResult:
+    """Outcome of one extract call.
+
+    extracted is True only when the service returned an object and a grounded
+    map. object_ is that object and grounded is that map, both as returned.
+    reason is "extracted" when extracted, otherwise the same failure codes as
+    ScreenResult. The client never raises.
+    """
+
+    extracted: bool
+    object_: Optional[dict] = None
+    grounded: Optional[dict] = None
+    reason: str = ""
+    error: Optional[str] = None
+    status_code: Optional[int] = None
+    paid_atomic: int = 0
+    transaction: Optional[str] = None
+    settled: Optional[bool] = None
+    latency_s: Optional[float] = None
+
+    @property
+    def object(self) -> Optional[dict]:
+        return self.object_
+
+    def to_dict(self) -> dict:
+        return {
+            "extracted": self.extracted,
+            "object": None if self.object_ is None else dict(self.object_),
+            "grounded": None if self.grounded is None else dict(self.grounded),
+            "reason": self.reason,
+            "error": self.error,
+            "status_code": self.status_code,
+            "paid_atomic": self.paid_atomic,
+            "transaction": self.transaction,
+            "settled": self.settled,
+            "latency_s": self.latency_s,
+        }
+
+
+def unextracted(reason: str, error: str, **extra) -> ExtractResult:
+    return ExtractResult(extracted=False, object_=None, grounded=None, reason=reason, error=error, **extra)
+
+
 # ---------------------------------------------------------------- amounts
 
 
@@ -143,16 +192,25 @@ def usdc_to_atomic(value: str) -> int:
     return int(atomic)
 
 
-def per_call_cap_atomic(env: Optional[dict] = None) -> int:
+def per_call_cap_atomic(env: Optional[dict] = None, ceiling: int = PER_CALL_CAP_ATOMIC) -> int:
+    """Per-call cap in atomic units. The ceiling is the hard maximum.
+
+    GROUNDED_SCREEN_MAX_PER_CALL_USDC can lower the cap, never raise it.
+    /screen uses 3000 (0.003 USDC). /extract uses 5000 (0.005 USDC).
+    Both routes share the daily cap.
+    """
     env = os.environ if env is None else env
     raw = env.get(PER_CALL_ENV, "").strip()
     if not raw:
-        return PER_CALL_CAP_ATOMIC
+        return ceiling
     try:
-        return min(PER_CALL_CAP_ATOMIC, usdc_to_atomic(raw))
+        return min(ceiling, usdc_to_atomic(raw))
     except ValueError:
-        log.warning("%s is not a valid USDC amount; using 0.003", PER_CALL_ENV)
-        return PER_CALL_CAP_ATOMIC
+        if ceiling == PER_CALL_CAP_ATOMIC:
+            log.warning("%s is not a valid USDC amount; using 0.003", PER_CALL_ENV)
+        else:
+            log.warning("%s is not a valid USDC amount; using %s atomic units", PER_CALL_ENV, ceiling)
+        return ceiling
 
 
 def daily_cap_atomic(env: Optional[dict] = None) -> int:
@@ -353,6 +411,12 @@ class ScreenClient:
     def _ledger(self) -> SpendLedger:
         return SpendLedger(Path(self.state_file) if self.state_file else default_state_file())
 
+    def _call_ceiling(self) -> int:
+        return PER_CALL_CAP_ATOMIC
+
+    def _fail(self, reason: str, error: str, **extra):
+        return unscreened(reason, error, **extra)
+
     def screen(self, text: str, source: Optional[str] = None) -> ScreenResult:
         """Screen one text of 1 to 20000 characters. Never raises."""
         t0 = time.monotonic()
@@ -375,17 +439,20 @@ class ScreenClient:
         if source in SOURCES:
             payload["source"] = source
         body = json.dumps(payload).encode("utf-8")
-        base_headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+        return self._paid(body, self._parse_ok)
 
+    def _paid(self, body: bytes, parse_ok: Callable):
+        """POST body, pay the 402, and parse a 200. Never raises out of screen()."""
+        base_headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         raw_key = os.environ.get(KEY_ENV, "").strip()
         if not raw_key:
-            return unscreened("missing_key", f"{KEY_ENV} is not set")
+            return self._fail("missing_key", f"{KEY_ENV} is not set")
         try:
             from eth_account import Account
 
             account = Account.from_key(raw_key)
         except Exception:
-            return unscreened("bad_key", f"{KEY_ENV} is not a valid private key")
+            return self._fail("bad_key", f"{KEY_ENV} is not a valid private key")
         finally:
             raw_key = None  # drop the local reference
 
@@ -395,17 +462,17 @@ class ScreenClient:
         try:
             first = self.post(url, body, base_headers, timeout)
         except TransportTimeout:
-            return unscreened("timeout", f"no response within {timeout:g} s")
+            return self._fail("timeout", f"no response within {timeout:g} s")
         except TransportError as exc:
-            return unscreened("network_error", str(exc))
+            return self._fail("network_error", str(exc))
         if first.status == 200:
-            return self._parse_ok(first, paid=0)
+            return parse_ok(first, paid=0)
         if first.status != 402:
             return self._status_failure(first)
 
         required = self._decode_required(first)
         if required is None:
-            return unscreened("malformed_response", "402 without a readable payment requirement", status_code=402)
+            return self._fail("malformed_response", "402 without a readable payment requirement", status_code=402)
 
         offer, why = self._choose_offer(required)
         if offer is None:
@@ -415,7 +482,7 @@ class ScreenClient:
         ledger = self._ledger()
         cap = daily_cap_atomic()
         if not ledger.reserve(amount, cap):
-            return unscreened(
+            return self._fail(
                 "daily_cap",
                 f"daily cap of {cap / 10**USDC_DECIMALS:.6f} USDC would be passed; not paying",
             )
@@ -433,7 +500,7 @@ class ScreenClient:
             signed = encode_payment_signature_header(client.create_payment_payload(required))
         except Exception as exc:
             ledger.release(amount)
-            return unscreened("payment_error", f"could not sign the payment: {type(exc).__name__}")
+            return self._fail("payment_error", f"could not sign the payment: {type(exc).__name__}")
 
         headers = dict(base_headers)
         headers[PAYMENT_SIGNATURE_HEADER] = signed
@@ -441,9 +508,9 @@ class ScreenClient:
             paid = self.post(url, body, headers, timeout)
         except TransportTimeout:
             # The payment may still settle; keep it counted against the daily cap.
-            return unscreened("timeout", f"no response to the paid request within {timeout:g} s")
+            return self._fail("timeout", f"no response to the paid request within {timeout:g} s")
         except TransportError as exc:
-            return unscreened("network_error", str(exc))
+            return self._fail("network_error", str(exc))
 
         settle = self._decode_settle(paid)
         self._log_receipt(url, paid, settle, amount)
@@ -451,9 +518,9 @@ class ScreenClient:
             if not (settle and settle.get("success")):
                 ledger.release(amount)
             if paid.status == 402:
-                return unscreened("payment_rejected", "the service refused the payment", status_code=402)
+                return self._fail("payment_rejected", "the service refused the payment", status_code=402)
             return self._status_failure(paid)
-        result = self._parse_ok(paid, paid=amount if settle and settle.get("success") else 0, settle=settle)
+        result = parse_ok(paid, paid=amount if settle and settle.get("success") else 0, settle=settle)
         if not (settle and settle.get("success")):
             ledger.release(amount)
         return result
@@ -488,10 +555,10 @@ class ScreenClient:
         except OSError:
             log.warning("grounded-screen could not write the receipt log")
 
-    def _status_failure(self, resp: HttpResponse) -> ScreenResult:
+    def _status_failure(self, resp: HttpResponse):
         if resp.status >= 500:
-            return unscreened("server_error", f"service returned HTTP {resp.status}", status_code=resp.status)
-        return unscreened("unexpected_status", f"service returned HTTP {resp.status}", status_code=resp.status)
+            return self._fail("server_error", f"service returned HTTP {resp.status}", status_code=resp.status)
+        return self._fail("unexpected_status", f"service returned HTTP {resp.status}", status_code=resp.status)
 
     def _decode_required(self, resp: HttpResponse):
         try:
@@ -510,7 +577,7 @@ class ScreenClient:
 
     def _choose_offer(self, required):
         expected_pay_to = (os.environ.get(PAY_TO_ENV, "").strip() or DEFAULT_PAY_TO).lower()
-        cap = per_call_cap_atomic()
+        cap = per_call_cap_atomic(ceiling=self._call_ceiling())
         matching = [
             a
             for a in (getattr(required, "accepts", None) or [])
@@ -519,7 +586,7 @@ class ScreenClient:
             and str(getattr(a, "asset", "")).lower() == BASE_USDC.lower()
         ]
         if not matching:
-            return None, unscreened("offer_mismatch", "402 has no exact Base USDC offer", status_code=402)
+            return None, self._fail("offer_mismatch", "402 has no exact Base USDC offer", status_code=402)
         priced = []
         for a in matching:
             try:
@@ -529,14 +596,14 @@ class ScreenClient:
         affordable = [(amt, a) for amt, a in priced if 0 < amt <= cap]
         if not affordable:
             asked = min((amt for amt, _ in priced), default=None)
-            return None, unscreened(
+            return None, self._fail(
                 "per_call_cap",
                 f"offer asks {asked} atomic units, over the per call cap of {cap}; not paying",
                 status_code=402,
             )
         amt, offer = min(affordable, key=lambda p: p[0])
         if str(getattr(offer, "pay_to", "")).lower() != expected_pay_to:
-            return None, unscreened("offer_mismatch", "402 pay-to address is not the expected one", status_code=402)
+            return None, self._fail("offer_mismatch", "402 pay-to address is not the expected one", status_code=402)
         return offer, None
 
     def _decode_settle(self, resp: HttpResponse) -> Optional[dict]:
@@ -577,6 +644,87 @@ class ScreenClient:
             transaction=(settle or {}).get("transaction"),
             settled=(settle or {}).get("success") if settle else None,
             grounded=grounded.get("verdict") is True,
+        )
+
+
+class ExtractClient(ScreenClient):
+    """Calls POST /extract and pays with x402.
+
+    Same key, same daily cap, and the same failure rule as ScreenClient.
+    The per-call ceiling is 0.005 USDC. extract() returns the object and the
+    grounded map as the endpoint returned them. It never raises.
+    """
+
+    def __repr__(self) -> str:
+        return f"ExtractClient(url={self._url()!r})"
+
+    def _url(self) -> str:
+        return self.url or os.environ.get(EXTRACT_URL_ENV, "").strip() or DEFAULT_EXTRACT_URL
+
+    def _call_ceiling(self) -> int:
+        return EXTRACT_PER_CALL_CAP_ATOMIC
+
+    def _fail(self, reason: str, error: str, **extra):
+        return unextracted(reason, error, **extra)
+
+    def screen(self, text: str, source: Optional[str] = None) -> ScreenResult:
+        return unscreened("internal_error", "ExtractClient screens nothing; call extract()")
+
+    def extract(self, text: str, schema: object) -> ExtractResult:
+        """Extract one text against a flat JSON schema. Never raises."""
+        t0 = time.monotonic()
+        try:
+            result = self._extract(text, schema)
+        except Exception as exc:
+            log.warning("grounded-screen internal error: %s", type(exc).__name__)
+            result = unextracted("internal_error", f"internal error: {type(exc).__name__}")
+        if result.latency_s is None:
+            object.__setattr__(result, "latency_s", round(time.monotonic() - t0, 3))
+        return result
+
+    def _extract(self, text: str, schema: object) -> ExtractResult:
+        if not isinstance(text, str) or not text.strip():
+            return unextracted("empty_text", "text is empty")
+        if len(text) > MAX_EXTRACT_TEXT:
+            return unextracted("text_too_long", f"text is over {MAX_EXTRACT_TEXT} characters")
+        if not isinstance(schema, dict):
+            return unextracted("bad_schema", "schema must be a JSON object")
+        body = json.dumps({"text": text, "schema": schema}).encode("utf-8")
+        return self._paid(body, self._parse_extract)
+
+    def _parse_extract(self, resp: HttpResponse, paid: int, settle: Optional[dict] = None) -> ExtractResult:
+        try:
+            data = json.loads(resp.body)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return unextracted("malformed_response", "200 body is not a JSON object", status_code=resp.status, paid_atomic=paid)
+        obj = data.get("object")
+        grounded = data.get("grounded")
+        if not isinstance(obj, dict) or not isinstance(grounded, dict):
+            return unextracted(
+                "malformed_response",
+                "200 body is not an extract result",
+                status_code=resp.status,
+                paid_atomic=paid,
+            )
+        if any(not isinstance(v, bool) for v in grounded.values()):
+            return unextracted(
+                "malformed_response",
+                "grounded map values must be booleans",
+                status_code=resp.status,
+                paid_atomic=paid,
+            )
+        return ExtractResult(
+            extracted=True,
+            object_=obj,
+            grounded=grounded,
+            reason="extracted",
+            error=None,
+            status_code=resp.status,
+            paid_atomic=paid,
+            transaction=(settle or {}).get("transaction"),
+            settled=(settle or {}).get("success") if settle else None,
         )
 
 

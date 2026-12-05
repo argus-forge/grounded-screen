@@ -1,7 +1,22 @@
-"""grounded-screen: screen tool results for prompt injection before an agent reads them."""
+"""grounded-screen: screen tool results, and extract grounded JSON, before an agent trusts them."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
-from .client import ScreenClient, ScreenResult, Span, screen_text  # noqa: E402
+from .client import (  # noqa: E402
+    ExtractClient,
+    ExtractResult,
+    ScreenClient,
+    ScreenResult,
+    Span,
+    screen_text,
+)
 
-__all__ = ["ScreenClient", "ScreenResult", "Span", "screen_text", "__version__"]
+__all__ = [
+    "ExtractClient",
+    "ExtractResult",
+    "ScreenClient",
+    "ScreenResult",
+    "Span",
+    "screen_text",
+    "__version__",
+]

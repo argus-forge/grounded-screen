@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "grounded-screen"
-version = "0.1.0"
-description = "Screen tool results for prompt injection before an AI agent reads them. Pay per call with x402 on Base."
+version = "0.2.0"
+description = "Screen tool results for prompt injection, and extract grounded JSON, before an AI agent trusts them. Pay per call with x402 on Base."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -15,7 +15,7 @@ dependencies = [
     "x402[evm]>=2.29.0,<3",
     "eth-account>=0.13",
 ]
-keywords = ["prompt-injection", "guardrail", "claude-code", "litellm", "mcp", "x402", "agent-safety"]
+keywords = ["prompt-injection", "guardrail", "claude-code", "litellm", "mcp", "x402", "agent-safety", "langchain", "fastmcp", "extract"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -29,6 +29,8 @@ classifiers = [
 
 [project.optional-dependencies]
 litellm = ["litellm>=1.111.1"]
+langchain = ["langchain>=1.5,<2"]
+fastmcp = ["fastmcp>=2.9"]
 test = ["pytest>=7"]
 
 [project.urls]
