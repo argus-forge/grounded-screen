@@ -1,0 +1,123 @@
+"""stdio MCP server with tools grounded_extract and grounded_screen.
+
+Importing this module does not import the MCP SDK. build_server() and main()
+do. The console script grounded-screen-mcp calls main(), which calls
+MCPServer.run() with no transport argument, so the transport is stdio.
+
+Interfaces used, from the official MCP Python SDK (package mcp 2.3.0):
+
+* https://py.sdk.modelcontextprotocol.io/get-started/ documents MCPServer,
+  the @mcp.tool() decorator, and mcp.run() with stdio as the default.
+* mcp/server/__init__.py line 4 re-exports MCPServer.
+* mcp/server/mcpserver/server.py line 157 defines class MCPServer.
+  __init__ name and description are lines 158-162. run() is line 404 and
+  defaults transport to "stdio" (line 406). tool() is line 669. The
+  decorator's description argument is line 673, and it overrides the
+  docstring (tools/base.py from_function, line 85).
+* A parameter named schema would shadow BaseModel.schema. The SDK renames
+  the field and keeps the public name as an alias
+  (mcp/server/mcpserver/utilities/func_metadata.py lines 342-348) and passes
+  that alias into the function (model_dump_one_level, lines 105-109).
+* Unit tests connect in-process with mcp.client.client.Client, whose
+  docstring at line 267 accepts an MCPServer. A live stdio launch uses
+  mcp.client.stdio.StdioServerParameters (stdio.py line 94), which Client
+  also accepts (client.py lines 270-272).
+"""
+from __future__ import annotations
+
+from .client import ExtractClient, ScreenClient
+
+# Published wording: https://extract.sentinelintel.org/ the opening paragraph,
+# plus the schema limits on that page. Caps are the client ceilings.
+EXTRACT_DESCRIPTION = (
+    "Grounded Extract turns text into JSON for AI agents. Send any text plus a flat "
+    "JSON schema and get back the filled object and a grounded map showing whether "
+    "each value occurs in your text. Each call costs 0.005 USDC on Base, paid per "
+    "request over x402, with no account or API key. The schema is a flat object with "
+    "additionalProperties false and at most 32 properties. required lists every "
+    "property once. A property type is string, number, integer, boolean, or null. "
+    "A property may include a description of at most 300 characters. Text longer than "
+    "40000 characters is rejected. The client refuses to pay more than 0.005 USDC for "
+    "one call. Screen and extract share a daily cap, default 0.50 USDC. A network "
+    "error, a timeout, a 5xx, or a cap hit returns extracted false and does not raise."
+)
+
+# Screen wording is the package's published description, plus the same caps.
+SCREEN_DESCRIPTION = (
+    "Screen tool results for prompt injection before your agent reads them. Send "
+    "untrusted text and get back a verdict, injection or clean, plus the suspicious "
+    "spans with character offsets. Each call costs 0.003 USDC on Base (3000 atomic "
+    "units, network eip155:8453), paid per request over x402, with no account or API "
+    "key. Text is 1 to 20000 characters. The client refuses to pay more than 0.003 "
+    "USDC for one call. Screen and extract share a daily cap, default 0.50 USDC. A "
+    "network error, a timeout, a 5xx, or a cap hit returns screened false and does "
+    "not raise."
+)
+
+
+def _internal(kind: str) -> dict:
+    body = {
+        "reason": "internal_error",
+        "error": "internal error: Exception",
+        "status_code": None,
+        "paid_atomic": 0,
+        "transaction": None,
+        "settled": None,
+        "latency_s": None,
+    }
+    if kind == "extract":
+        body["extracted"] = False
+        body["object"] = None
+        body["grounded"] = None
+    else:
+        body["screened"] = False
+        body["verdict"] = None
+        body["spans"] = []
+        body["grounded"] = None
+    return body
+
+
+def build_server():
+    """Build an MCPServer with the two paid tools. Imports mcp here, not at module import."""
+    try:
+        from mcp.server import MCPServer
+    except ImportError as exc:  # pragma: no cover
+        raise ImportError("Install the MCP extra: pip install 'grounded-screen[mcp]'") from exc
+
+    from grounded_screen import __version__
+
+    server = MCPServer(
+        "grounded-screen",
+        title="grounded-screen",
+        description="Pay-per-call screen and grounded JSON extract for agents, over stdio.",
+        version=__version__,
+    )
+
+    @server.tool(description=EXTRACT_DESCRIPTION)
+    def grounded_extract(text: str, schema: dict) -> dict:
+        """Extract a flat JSON object from text. One paid /extract call. Never raises."""
+        try:
+            return ExtractClient().extract(text, schema).to_dict()
+        except Exception:
+            failure = _internal("extract")
+            failure["error"] = "internal error: Exception"
+            return failure
+
+    @server.tool(description=SCREEN_DESCRIPTION)
+    def grounded_screen(text: str) -> dict:
+        """Screen one text for prompt injection. One paid /screen call. Never raises."""
+        try:
+            return ScreenClient().screen(text, source="tool").to_dict()
+        except Exception:
+            return _internal("screen")
+
+    return server
+
+
+def main() -> None:
+    """Console script. Starts the stdio server and blocks. Import does not call this."""
+    build_server().run()
+
+
+if __name__ == "__main__":
+    main()

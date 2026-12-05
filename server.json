@@ -1,0 +1,40 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.argus-forge/grounded-screen",
+  "title": "grounded-screen",
+  "description": "Pay-per-call screen and grounded JSON extract for agents, over stdio.",
+  "repository": {
+    "url": "https://github.com/argus-forge/grounded-screen",
+    "source": "github"
+  },
+  "websiteUrl": "https://argus-forge.github.io/grounded-screen/",
+  "version": "0.3.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "grounded-screen",
+      "version": "0.3.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "GROUNDED_SCREEN_KEY",
+          "description": "Base wallet private key. Read at call time. Never logged.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "GROUNDED_SCREEN_DAILY_CAP_USDC",
+          "description": "Most USDC paid per UTC day. Default 0.50. Shared by screen and extract.",
+          "isRequired": false,
+          "format": "string",
+          "default": "0.50"
+        }
+      ]
+    }
+  ]
+}

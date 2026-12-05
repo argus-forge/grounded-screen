@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "grounded-screen"
-version = "0.2.0"
+version = "0.3.0"
 description = "Screen tool results for prompt injection, and extract grounded JSON, before an AI agent trusts them. Pay per call with x402 on Base."
 readme = "README.md"
 license = "MIT"
@@ -31,6 +31,7 @@ classifiers = [
 litellm = ["litellm>=1.111.1"]
 langchain = ["langchain>=1.5,<2"]
 fastmcp = ["fastmcp>=2.9"]
+mcp = ["mcp>=2.3,<3"]
 test = ["pytest>=7"]
 
 [project.urls]
@@ -40,6 +41,7 @@ Source = "https://github.com/argus-forge/grounded-screen"
 [project.scripts]
 grounded-screen = "grounded_screen.cli:main"
 grounded-screen-claude-hook = "grounded_screen.claude_hook:main"
+grounded-screen-mcp = "grounded_screen.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

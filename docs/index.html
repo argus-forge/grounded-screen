@@ -39,7 +39,8 @@ server checked against your text. The same package calls Grounded Extract and re
 object and the grounded map the endpoint returned. It ships a Python client, a Claude Code
 <code>PostToolUse</code> hook that stops Claude when a tool result looks like an injection, a
 LiteLLM guardrail that blocks, masks or flags MCP tool results, LangChain tools for both
-paid routes, and a FastMCP middleware that screens tool results on <code>on_call_tool</code>.</p>
+paid routes, a FastMCP middleware that screens tool results on <code>on_call_tool</code>,
+and a stdio MCP server with tools <code>grounded_extract</code> and <code>grounded_screen</code>.</p>
 
 <h2>Price</h2>
 <p><span class="price">0.003 USDC per screened call</span>
@@ -59,7 +60,8 @@ raise either one.</p>
 pip install git+https://github.com/argus-forge/grounded-screen  # the way to install the latest unreleased code
 pip install "grounded-screen[litellm]" # also the LiteLLM guardrail
 pip install "grounded-screen[langchain]" # LangChain tools and MCP middleware
-pip install "grounded-screen[fastmcp]"   # FastMCP middleware</code></pre></li>
+pip install "grounded-screen[fastmcp]"   # FastMCP middleware
+pip install "grounded-screen[mcp]"       # stdio MCP server</code></pre></li>
 <li><strong>Give it a wallet.</strong> Export the private key of a Base wallet that holds a little
 USDC in the environment of the process that runs the hook or the proxy. Never put it in a
 settings or config file.
@@ -190,6 +192,31 @@ mcp.add_middleware(grounded_screen_middleware(on_injection="block"))  # or "flag
 <p><code>block</code> raises <code>ToolError</code> and does not include the tool text.
 <code>flag</code> appends one text block and returns the original content. A result that
 could not be screened is returned unchanged.</p>
+
+<h2>MCP server</h2>
+<p>Install <code>grounded-screen[mcp]</code>. The console script
+<code>grounded-screen-mcp</code> is a stdio MCP server with two tools.
+<code>grounded_extract</code> is one paid extract call (0.005 USDC).
+<code>grounded_screen</code> is one paid screen call (0.003 USDC). A network error, a
+timeout, a 5xx, or a cap hit returns <code>extracted</code> or <code>screened</code> false
+and does not raise. Importing the base package does not import the MCP SDK.</p>
+<p>The package script <code>grounded-screen</code> is the stdin screener. Start this server
+with <code>grounded-screen-mcp</code>. The registry name in <code>server.json</code> is
+<code>io.github.argus-forge/grounded-screen</code>.</p>
+<pre><code>{
+  "mcpServers": {
+    "grounded-screen": {
+      "command": "uvx",
+      "args": ["--from", "grounded-screen[mcp]==0.3.0", "grounded-screen-mcp"],
+      "env": {"GROUNDED_SCREEN_KEY": "..."}
+    }
+  }
+}</code></pre>
+<p>An installed copy uses the same environment and <code>"command": "grounded-screen-mcp"</code>.</p>
+<p>Interface: <a href="https://py.sdk.modelcontextprotocol.io/get-started/">MCP Python SDK getting started</a>.
+<code>MCPServer</code> is <code>mcp/server/__init__.py</code> line 4 (class at
+<code>mcp/server/mcpserver/server.py</code> line 157). <code>@server.tool()</code> is line 669.
+<code>run()</code> with no argument uses stdio (line 404).</p>
 
 <h2>Measured results</h2>
 <p>These are the only measurements of the service. Both runs used a loopback instance, so the times

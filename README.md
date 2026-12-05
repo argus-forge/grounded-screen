@@ -1,5 +1,7 @@
 # grounded-screen
 
+<!-- mcp-name: io.github.argus-forge/grounded-screen -->
+
 Screen tool results for prompt injection before your agent reads them.
 
 grounded-screen sends untrusted text (a fetched web page, an email, a GitHub issue, a Slack
@@ -14,7 +16,8 @@ It ships:
 * a Claude Code `PostToolUse` hook that stops Claude when a tool result looks like an injection,
 * a LiteLLM guardrail that blocks, masks or flags MCP tool results,
 * LangChain tools for both paid routes, and a middleware that screens MCP tool results,
-* a FastMCP middleware that screens tool results on `on_call_tool`.
+* a FastMCP middleware that screens tool results on `on_call_tool`,
+* a stdio MCP server with tools `grounded_extract` and `grounded_screen`. Optional extra: mcp.
 
 ## Price
 
@@ -37,6 +40,7 @@ cap you set (default 0.50 USDC per UTC day).
    pip install "grounded-screen[litellm]" # also the LiteLLM guardrail
    pip install "grounded-screen[langchain]" # LangChain tools and MCP middleware
    pip install "grounded-screen[fastmcp]"   # FastMCP middleware
+   pip install "grounded-screen[mcp]"       # stdio MCP server
    ```
 
 2. Give it a Base wallet that holds a little USDC. Put its private key in the environment of
@@ -244,6 +248,39 @@ mcp.add_middleware(grounded_screen_middleware(on_injection="block"))  # or "flag
 `block` raises `ToolError` and does not include the tool text. `flag` appends one
 text block and returns the original content. A result that could not be screened is
 returned unchanged.
+
+## MCP server
+
+Install `grounded-screen[mcp]`. The console script `grounded-screen-mcp` starts a
+stdio MCP server. It exposes `grounded_extract` (one paid extract call, 0.005 USDC)
+and `grounded_screen` (one paid screen call, 0.003 USDC). A network error, a timeout,
+a 5xx, or a cap hit comes back as `extracted` or `screened` false and does not raise.
+Importing `grounded_screen` does not import the MCP SDK.
+
+The server is `io.github.argus-forge/grounded-screen` in `server.json`. The package
+binary named `grounded-screen` is the stdin screener, so start the MCP server with
+`grounded-screen-mcp`, not `uvx grounded-screen`.
+
+```json
+{
+  "mcpServers": {
+    "grounded-screen": {
+      "command": "uvx",
+      "args": ["--from", "grounded-screen[mcp]==0.3.0", "grounded-screen-mcp"],
+      "env": {
+        "GROUNDED_SCREEN_KEY": "..."
+      }
+    }
+  }
+}
+```
+
+An installed copy uses the same environment and `"command": "grounded-screen-mcp"`.
+
+The server uses the official MCP Python SDK. `MCPServer` is `mcp/server/__init__.py`
+line 4 (class at `mcp/server/mcpserver/server.py` line 157). `@server.tool()` is
+line 669 of that file. `run()` with no argument uses stdio (line 404). Getting
+started: <https://py.sdk.modelcontextprotocol.io/get-started/>.
 
 ## Python client
 
