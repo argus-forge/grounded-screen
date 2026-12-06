@@ -339,6 +339,10 @@ async with streamable_http_client("https://extract.sentinelintel.org/mcp") as (
         await paid.call_tool("grounded_screen", {"text": "clean the flat"})
 ```
 
+[![Grounded Screen MCP connector](https://glama.ai/mcp/connectors/org.sentinelintel.extract/grounded-screen-remote/badges/score.svg)](https://glama.ai/mcp/connectors/org.sentinelintel.extract/grounded-screen-remote)
+
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/argus-forge/grounded-screen)
+
 ## Python client
 
 ```python
