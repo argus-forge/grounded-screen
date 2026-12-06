@@ -8,7 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://argus-forge.github.io/grounded-screen/",
-  "version": "0.3.0",
+  "version": "0.3.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://extract.sentinelintel.org/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "pypi",
