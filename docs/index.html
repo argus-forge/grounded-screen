@@ -218,6 +218,47 @@ with <code>grounded-screen-mcp</code>. The registry name in <code>server.json</c
 <code>mcp/server/mcpserver/server.py</code> line 157). <code>@server.tool()</code> is line 669.
 <code>run()</code> with no argument uses stdio (line 404).</p>
 
+<h2>Hosted MCP endpoint</h2>
+<p>The hosted MCP endpoint is <a href="https://extract.sentinelintel.org/mcp">https://extract.sentinelintel.org/mcp</a>.
+It serves two tools. <code>grounded_extract</code> costs 0.005 USDC per call.
+<code>grounded_screen</code> costs 0.003 USDC per call.
+Payment is x402 per tool call, per the <a href="https://github.com/x402-foundation/x402/blob/main/specs/transports-v2/mcp.md">x402 MCP transport spec</a>.</p>
+<p>Client example using the released package x402 2.30.0
+(<code>pip install "x402[mcp,evm]==2.30.0"</code>). The async MCP client is already connected to that URL.
+The signer reads <code>GROUNDED_SCREEN_KEY</code>. The spend cap of 0.005 USDC per call covers both tool prices.
+The stdio server above is a separate process on the same tools.</p>
+<pre><code>import os
+from eth_account import Account
+from x402.mcp import wrap_mcp_client_with_payment_from_config
+from x402.mechanisms.evm.exact import ExactEvmClientScheme
+
+# mcp_client is an async MCP client already connected to
+# https://extract.sentinelintel.org/mcp
+signer = Account.from_key(os.environ["GROUNDED_SCREEN_KEY"])
+paid = wrap_mcp_client_with_payment_from_config(
+    mcp_client,
+    {
+        "schemes": [
+            {"network": "eip155:8453", "client": ExactEvmClientScheme(signer)},
+        ],
+        "spend_controls": {"max_amount_per_payment": "$0.005"},
+    },
+    auto_payment=True,
+)
+await paid.call_tool(
+    "grounded_extract",
+    {
+        "text": "clean the flat",
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["house_place"],
+            "properties": {"house_place": {"type": "string"}},
+        },
+    },
+)
+await paid.call_tool("grounded_screen", {"text": "clean the flat"})</code></pre>
+
 <h2>Measured results</h2>
 <p>These are the only measurements of the service. Both runs used a loopback instance, so the times
 do not include the internet round trip or the payment step.</p>
