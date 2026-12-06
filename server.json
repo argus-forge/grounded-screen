@@ -2,13 +2,13 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.argus-forge/grounded-screen",
   "title": "grounded-screen",
-  "description": "Pay-per-call screen and grounded JSON extract for agents, over stdio.",
+  "description": "Pay-per-call screen and grounded JSON extract for agents, over stdio or hosted HTTP.",
   "repository": {
     "url": "https://github.com/argus-forge/grounded-screen",
     "source": "github"
   },
   "websiteUrl": "https://argus-forge.github.io/grounded-screen/",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "remotes": [
     {
       "type": "streamable-http",
