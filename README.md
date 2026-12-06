@@ -290,42 +290,53 @@ Payment is x402 per tool call, per the x402 MCP transport spec:
 <https://github.com/x402-foundation/x402/blob/main/specs/transports-v2/mcp.md>.
 
 Client example using the released package x402 2.30.0
-(`pip install "x402[mcp,evm]==2.30.0"`). The async MCP client is already connected to that
-URL. The signer reads `GROUNDED_SCREEN_KEY`. The spend cap of 0.005 USDC per call covers
-both tool prices. The stdio server above is a separate process on the same tools.
+(`pip install "x402[mcp,evm]==2.30.0"`, which installs mcp 1.30.0). The example connects
+to that URL and pays per tool call. The signer reads `GROUNDED_SCREEN_KEY`. The spend cap
+of 0.005 USDC per call covers both tool prices. The stdio server above is a separate
+process on the same tools.
 
 ```python
 import os
 from eth_account import Account
-from x402.mcp import wrap_mcp_client_with_payment_from_config
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from x402 import SchemeRegistration, x402Client, x402ClientConfig
+from x402.mcp import x402MCPSession
 from x402.mechanisms.evm.exact import ExactEvmClientScheme
 
-# mcp_client is an async MCP client already connected to
-# https://extract.sentinelintel.org/mcp
 signer = Account.from_key(os.environ["GROUNDED_SCREEN_KEY"])
-paid = wrap_mcp_client_with_payment_from_config(
-    mcp_client,
-    {
-        "schemes": [
-            {"network": "eip155:8453", "client": ExactEvmClientScheme(signer)},
+payment = x402Client.from_config(
+    x402ClientConfig(
+        schemes=[
+            SchemeRegistration(
+                network="eip155:8453",
+                client=ExactEvmClientScheme(signer),
+            ),
         ],
-        "spend_controls": {"max_amount_per_payment": "$0.005"},
-    },
-    auto_payment=True,
+        spend_controls={"max_amount_per_payment": "$0.005"},
+    ),
 )
-await paid.call_tool(
-    "grounded_extract",
-    {
-        "text": "clean the flat",
-        "schema": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["house_place"],
-            "properties": {"house_place": {"type": "string"}},
-        },
-    },
-)
-await paid.call_tool("grounded_screen", {"text": "clean the flat"})
+async with streamable_http_client("https://extract.sentinelintel.org/mcp") as (
+    read,
+    write,
+    _session_id,
+):
+    async with ClientSession(read, write) as session:
+        paid = x402MCPSession(session, payment, auto_payment=True)
+        await paid.initialize()
+        await paid.call_tool(
+            "grounded_extract",
+            {
+                "text": "clean the flat",
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["house_place"],
+                    "properties": {"house_place": {"type": "string"}},
+                },
+            },
+        )
+        await paid.call_tool("grounded_screen", {"text": "clean the flat"})
 ```
 
 ## Python client
