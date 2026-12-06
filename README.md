@@ -454,7 +454,7 @@ service with no field descriptions:
 
 ## License
 
-MIT. Copyright (c) 2026 ArgusForge LLC.
+MIT. Copyright (c) 2026 Argus Forge LLC.
 
 ## Sources
 
