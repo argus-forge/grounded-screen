@@ -2,6 +2,8 @@
 
 <!-- mcp-name: io.github.argus-forge/grounded-screen -->
 
+[![Grounded Extract by Argus Forge LLC on x402-list](https://x402-list.com/badge/grounded-extract-by-argus-forge-llc.svg)](https://x402-list.com/services/grounded-extract-by-argus-forge-llc?utm_source=badge&utm_medium=referral&utm_campaign=embed)
+
 Screen tool results for prompt injection before your agent reads them.
 
 grounded-screen sends untrusted text (a fetched web page, an email, a GitHub issue, a Slack
