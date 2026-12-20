@@ -8,7 +8,7 @@
     "source": "github"
   },
   "websiteUrl": "https://argus-forge.github.io/grounded-screen/",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "remotes": [
     {
       "type": "streamable-http",
@@ -22,6 +22,32 @@
       "identifier": "grounded-screen",
       "version": "0.3.0",
       "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "GROUNDED_SCREEN_KEY",
+          "description": "Base wallet private key. Read at call time. Never logged.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "GROUNDED_SCREEN_DAILY_CAP_USDC",
+          "description": "Most USDC paid per UTC day. Default 0.50. Shared by screen and extract.",
+          "isRequired": false,
+          "format": "string",
+          "default": "0.50"
+        }
+      ]
+    },
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "grounded-screen",
+      "version": "0.1.1",
+      "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
       },
