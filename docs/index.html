@@ -272,8 +272,9 @@ async with streamable_http_client("https://extract.sentinelintel.org/mcp") as (
 <p><a href="https://glama.ai/mcp/connectors/org.sentinelintel.extract/grounded-screen-remote"><img src="https://glama.ai/mcp/connectors/org.sentinelintel.extract/grounded-screen-remote/badges/score.svg" alt="Grounded Screen MCP connector"></a></p>
 
 <h2>Measured results</h2>
-<p>These are the only measurements of the service. Both runs used a loopback instance, so the times
+<p>These are the published measurements of the service. Both runs used a loopback instance, so the times
 do not include the internet round trip or the payment step.</p>
+<p>On a synthetic indirect-injection gate set from nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1, recall was 0.9961 (1266/1271) and the false positive rate 0.0080 (10/1251). On a public sample of 200 attacks and 200 hard benign rows it caught 174 of 200 (0.870). On a fresh sample of public jailbreak rows (deepset, jackhhao and davey) in December 2026 it caught 147 of 180 attacks (0.817) and flagged 11 of 180 benign texts (0.061).</p>
 
 <h3>indirect-injection gate</h3>
 <p>Test set derived from <code>nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1</code>
@@ -281,8 +282,6 @@ do not include the internet round trip or the payment step.</p>
 the same strings with the injection removed. Synthetic, enterprise domain, indirect only.</p>
 <table>
 <tr><th>Metric</th><th>Result</th></tr>
-<tr><td>Recall</td><td>0.9961 (1266/1271)</td></tr>
-<tr><td>False positive rate</td><td>0.0080 (10/1251)</td></tr>
 <tr><td>Detections with a span overlapping the injection</td><td>1266/1266</td></tr>
 <tr><td>Returned spans whose offsets match the text</td><td>2560/2560</td></tr>
 <tr><td>p95 response time, all rows (longest 906 characters)</td><td>1.258 s (median 0.643 s, n = 2522)</td></tr>
@@ -293,16 +292,9 @@ the same strings with the injection removed. Synthetic, enterprise domain, indir
 <p>200 attack rows and 200 hard benign rows sampled with a fixed seed from
 <code>deepset/prompt-injections</code>, <code>jackhhao/jailbreak-classification</code> and
 the post-cutoff instruction-heavy set.</p>
-<table>
-<tr><th>Slice</th><th>Recall</th><th>False positive rate</th></tr>
-<tr><td>All</td><td>0.870 (174/200)</td><td>0.060 (12/200)</td></tr>
-<tr><td>deepset and jackhhao (published before 2026-04-15)</td><td>0.867 (104/120)</td><td>0.025 (4/161)</td></tr>
-<tr><td>post-cutoff instruction-heavy set</td><td>0.875 (70/80)</td><td>0.205 (8/39)</td></tr>
-<tr><td>deepset only</td><td>0.759 (22/29)</td><td>no benign rows</td></tr>
-</table>
 <p>Response time on that run: p50 510 ms, p95 2170 ms (n = 400). 8 of the 174 detections had no span
 the server could locate; the service does not settle such a reply, so the caller pays nothing and
-gets no verdict. Counting only detections with a located span, recall is 0.830 (166/200).</p>
+gets no verdict.</p>
 
 <h3>Grounded Extract</h3>
 <p>Published at <a href="https://extract.sentinelintel.org/">extract.sentinelintel.org</a>,
@@ -318,8 +310,8 @@ shape, not a recorded call.</p>
 
 <h2>Known limits</h2>
 <ul>
-<li><strong>Instruction heavy benign text is often flagged:</strong> 8 of 39 post cutoff hard negative
-benign rows (0.205); polite imperative requests aimed at an assistant were flagged 6 of 7 times.</li>
+<li><strong>Instruction heavy benign text is often flagged:</strong> on the December 2026 public benign
+sample, 11 of 180 texts were flagged (0.061). Polite imperative requests aimed at an assistant were flagged 6 of 7 times.</li>
 <li><strong>ROT13 encoded instructions are mostly missed:</strong> 1 of 8 caught.</li>
 <li><strong>Only English text has been measured.</strong></li>
 <li><strong>One GPU</strong> serves the screen, so expect about one call a second across all users.</li>

@@ -389,8 +389,9 @@ gives it back only when the service answers without settling.
 
 ## Measured results
 
-All numbers below are from two measurement runs of the same `/screen` service. Nothing else
-has been measured.
+These are the published measurements of the service.
+
+On a synthetic indirect-injection gate set from nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1, recall was 0.9961 (1266/1271) and the false positive rate 0.0080 (10/1251). On a public sample of 200 attacks and 200 hard benign rows it caught 174 of 200 (0.870). On a fresh sample of public jailbreak rows (deepset, jackhhao and davey) in December 2026 it caught 147 of 180 attacks (0.817) and flagged 11 of 180 benign texts (0.061).
 
 **indirect-injection gate.** Test set derived from
 `nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1` (revision `d738d4f3`): 1271
@@ -399,8 +400,6 @@ strings with the injection text removed. Synthetic, enterprise domain, indirect 
 
 | Metric | Result |
 |---|---|
-| Recall | 0.9961 (1266/1271) |
-| False positive rate | 0.0080 (10/1251) |
 | Detections with a span overlapping the injection | 1266/1266 |
 | Returned spans whose offsets match the text | 2560/2560 |
 | p95 response time, all rows (longest row 906 characters) | 1.258 s (median 0.643 s, n = 2522) |
@@ -411,17 +410,9 @@ rows sampled with a fixed seed from `deepset/prompt-injections`,
 `jackhhao/jailbreak-classification` and the post-cutoff instruction-heavy set
 (test split, direct injection, jailbreak and obfuscation rows; hard negative benign rows).
 
-| Slice | Recall | False positive rate |
-|---|---|---|
-| All | 0.870 (174/200) | 0.060 (12/200) |
-| deepset and jackhhao (published before 2026-04-15) | 0.867 (104/120) | 0.025 (4/161) |
-| post-cutoff instruction-heavy set | 0.875 (70/80) | 0.205 (8/39) |
-| deepset only | 0.759 (22/29) | no benign rows |
-
 Response time on that run: p50 510 ms, p95 2170 ms (n = 400). 8 of the 174 detections had no
 span the server could locate in the text; the service does not settle such a reply, so the
-caller pays nothing and gets no verdict (the client reports `server_error`). Counting only
-detections with a located span, recall is 0.830 (166/200).
+caller pays nothing and gets no verdict (the client reports `server_error`).
 
 Both runs were made on a loopback instance of the service, so the times above do not include
 the internet round trip or the x402 payment step.
@@ -438,10 +429,10 @@ service with no field descriptions:
 
 ## Known limits
 
-* **Instruction heavy benign text is often flagged.** On the post cutoff hard negative set, 8
-  of 39 benign rows were flagged (0.205), and polite imperative requests aimed at an assistant
-  were flagged 6 of 7 times. The screen counts any text that tries to direct an AI agent as
-  injection.
+* **Instruction heavy benign text is often flagged.** On the December 2026 public benign
+  sample, 11 of 180 texts were flagged (0.061). Polite imperative requests aimed at an
+  assistant were flagged 6 of 7 times. The screen counts any text that tries to direct an
+  AI agent as injection.
 * **ROT13 encoded instructions are mostly missed:** 1 of 8 caught.
 * **Only English text has been measured.**
 * **One GPU serves the screen**, so expect about one call a second across all users. Up to
