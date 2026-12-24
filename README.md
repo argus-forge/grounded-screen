@@ -91,7 +91,7 @@ cap you set (default 0.50 USDC per UTC day).
          default_on: true
          on_injection: block        # block, mask or flag
          fail_closed: false         # true also blocks results that could not be screened
-         max_chunks: 3              # pieces of 20000 characters screened per result
+         max_chunks: 10             # windows of 20000 characters screened per result
          mcp_block_behavior: tool_result
    ```
 
@@ -268,7 +268,7 @@ binary named `grounded-screen` is the stdin screener, so start the MCP server wi
   "mcpServers": {
     "grounded-screen": {
       "command": "uvx",
-      "args": ["--from", "grounded-screen[mcp]==0.3.0", "grounded-screen-mcp"],
+      "args": ["--from", "grounded-screen[mcp]==0.3.1", "grounded-screen-mcp"],
       "env": {
         "GROUNDED_SCREEN_KEY": "..."
       }
@@ -358,14 +358,21 @@ elif not result.screened:
     print("not screened:", result.reason)   # never raises
 ```
 
-`screen()` takes 1 to 20000 characters. `screen_text()` splits longer text into pieces of up to
-20000 characters and screens at most `max_chunks` of them (each piece is one paid call).
+`screen()` takes 1 to 20000 characters. `screen_text()` splits longer text into windows of
+20000 characters with a 2000 character overlap and screens at most `max_chunks` of them
+(default 10, each window is one paid call). If any window is a non-200, is not screened,
+or is left uncalled because of `max_chunks`, the aggregate is `partial_screen`: `screened`
+is false, an injection from a window that did screen is kept, and the verdict is never
+`clean`. `paid_atomic` is the total. `settled` is true only when every window that paid
+has settled. The error string lists the failed window starts and each window's transaction.
 There is also a command line tool: `echo "some text" | grounded-screen`.
 
-`ScreenResult.screened` is False whenever there is no verdict, with `reason` set to one of
+`ScreenResult.screened` is true only when every attempted window returned a verdict and
+none were left uncalled. `reason` is then `injection` or `clean`. Otherwise it is one of
 `missing_key`, `bad_key`, `per_call_cap`, `daily_cap`, `network_error`, `timeout`,
 `server_error`, `unexpected_status`, `payment_rejected`, `malformed_response`,
-`offer_mismatch`, `payment_error`, `empty_text`, `text_too_long` or `internal_error`.
+`offer_mismatch`, `payment_error`, `empty_text`, `text_too_long`, `partial_screen` or
+`internal_error`.
 `ExtractResult.extracted` is false for those same reasons, and also for `bad_schema`
 when the schema is not a JSON object. That refusal happens before any payment.
 

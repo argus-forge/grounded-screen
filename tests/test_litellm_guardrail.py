@@ -199,5 +199,5 @@ def test_config_example_initializes(tmp_path):
     except Exception:
         pass
     assert isinstance(g, lg.GroundedScreenGuardrail)
-    assert g.on_injection == "block" and g.fail_closed is False and g.max_chunks == 3
+    assert g.on_injection == "block" and g.fail_closed is False and g.max_chunks == 10
     assert g.should_run_guardrail(data={}, event_type=GuardrailEventHooks.post_mcp_call) is True

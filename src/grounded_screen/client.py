@@ -50,6 +50,9 @@ EXTRACT_PER_CALL_CAP_ATOMIC = 5000  # 0.005 USDC, the hard ceiling for /extract
 DEFAULT_DAILY_CAP_USDC = "0.50"
 DEFAULT_TIMEOUT_S = 20.0
 MAX_TEXT = 20000
+WINDOW_OVERLAP = 2000
+MAX_SPANS = 8
+DEFAULT_MAX_CHUNKS = 10
 MAX_EXTRACT_TEXT = 40000
 SOURCES = ("web", "email", "tool", "document")
 
@@ -88,7 +91,10 @@ class ScreenResult:
     code: "injection" or "clean" when screened, otherwise why it was not
     (missing_key, bad_key, per_call_cap, daily_cap, network_error, timeout,
     server_error, unexpected_status, payment_rejected, malformed_response,
-    offer_mismatch, payment_error, empty_text, text_too_long, internal_error).
+    offer_mismatch, payment_error, empty_text, text_too_long, partial_screen,
+    internal_error). partial_screen means at least one window failed or was
+    not called. Its verdict stays "injection" when any screened window found
+    one, and it is never "clean".
     """
 
     screened: bool
@@ -731,67 +737,249 @@ class ExtractClient(ScreenClient):
 # ---------------------------------------------------------------- long text
 
 
-def split_text(text: str, size: int = MAX_TEXT) -> list:
-    """Split text into pieces of at most size characters, preferring line breaks."""
+def _shift_span(span: Span, offset: int) -> Span:
+    return Span(
+        span.text,
+        None if span.start is None else span.start + offset,
+        None if span.end is None else span.end + offset,
+        span.grounded,
+    )
+
+
+def merge_spans(spans: list) -> tuple:
+    """Drop duplicate ranges and spans contained in another, then cap at 8.
+
+    A duplicate is the same start and end. grounded stays true if either copy
+    is grounded. A span contained in a different span (its start and end lie
+    inside the other) is dropped. Partial overlaps stay. Located spans are
+    sorted by start, then end, then text. The cap keeps the first 8 after that
+    sort. Spans missing an offset are appended after the located spans and
+    share the same cap.
+    """
+    located = []
+    missing = []
+    for span in spans:
+        if span.start is None or span.end is None:
+            missing.append(span)
+        else:
+            located.append(span)
+    unique = {}
+    for span in located:
+        key = (span.start, span.end)
+        prev = unique.get(key)
+        if prev is None:
+            unique[key] = span
+        elif span.grounded and not prev.grounded:
+            unique[key] = Span(prev.text, prev.start, prev.end, True)
+    merged = list(unique.values())
+    kept = []
+    for span in merged:
+        contained = False
+        for other in merged:
+            if other.start == span.start and other.end == span.end:
+                continue
+            if span.start >= other.start and span.end <= other.end:
+                contained = True
+                break
+        if not contained:
+            kept.append(span)
+    kept.sort(key=lambda span: (span.start, span.end, span.text))
+    out = list(kept[:MAX_SPANS])
+    room = MAX_SPANS - len(out)
+    if room > 0:
+        out.extend(missing[:room])
+    return tuple(out)
+
+
+def _same_spans(result: ScreenResult, spans: tuple) -> ScreenResult:
+    """Keep a one-window result unchanged when the merge does not alter spans."""
+    if tuple(spans) == tuple(result.spans):
+        return result
+    return ScreenResult(
+        screened=result.screened,
+        verdict=result.verdict,
+        spans=tuple(spans),
+        reason=result.reason,
+        error=result.error,
+        status_code=result.status_code,
+        paid_atomic=result.paid_atomic,
+        transaction=result.transaction,
+        settled=result.settled,
+        latency_s=result.latency_s,
+        grounded=result.grounded,
+    )
+
+
+def split_text(text: str, size: int = MAX_TEXT, overlap: int = WINDOW_OVERLAP) -> list:
+    """Split text into windows of at most size characters.
+
+    Each window after the first starts `overlap` characters before the
+    previous window ended, so the windows share that many characters. When a
+    window is not the tail of the text, a newline inside its last `overlap`
+    characters ends it (the newline is included). A window that already
+    reaches the end of the text is not cut again. The next start always moves
+    forward. The first window starts at 0.
+    """
+    if size < 1:
+        raise ValueError("size must be positive")
+    if size == 1:
+        overlap = 0
+    else:
+        overlap = max(0, min(int(overlap), size - 1))
     pieces = []
     pos = 0
-    while pos < len(text):
-        end = min(len(text), pos + size)
-        if end < len(text):
-            cut = text.rfind("\n", pos + size // 2, end)
+    n = len(text)
+    while pos < n:
+        end = min(n, pos + size)
+        if end < n and overlap > 0:
+            cut = text.rfind("\n", max(pos, end - overlap), end)
             if cut > pos:
                 end = cut + 1
         pieces.append((pos, text[pos:end]))
-        pos = end
+        if end >= n:
+            break
+        nxt = end - overlap
+        if nxt <= pos:
+            nxt = end
+        pos = nxt
     return pieces
+
+
+def _window_ok(result: ScreenResult) -> bool:
+    """A window counts only when it is a 200 clean or injection screen."""
+    if result.reason == "text_too_long":
+        return False
+    if result.status_code not in (None, 200):
+        return False
+    return bool(result.injection or result.clean)
+
+
+def _settled_text(settled: Optional[bool]) -> str:
+    if settled is True:
+        return "true"
+    if settled is False:
+        return "false"
+    return "null"
+
+
+def _partial_error(failed_starts: list, paid: int, settled: Optional[bool], window_txs: list) -> str:
+    starts = ",".join(str(start) for start in failed_starts)
+    windows = ",".join(f"{start}:{tx or ''}" for start, tx in window_txs)
+    return (
+        f"partial_screen failed_starts={starts} paid_atomic={paid} "
+        f"settled={_settled_text(settled)} windows={windows}"
+    )
+
+
+def _success_aggregate(attempted: list, spans: list, hit: bool, paid: int, txs: list) -> ScreenResult:
+    """Every attempted window succeeded and nothing was left uncalled.
+
+    A single window returns that call. Several windows use the same aggregate
+    as before this failure rule: screened, settled left unset, transactions
+    joined with commas.
+    """
+    one = attempted[0][1]
+    if hit:
+        merged = merge_spans(spans)
+        if len(attempted) == 1:
+            return _same_spans(one, merged)
+        return ScreenResult(
+            True, "injection", merged, "injection", None, 200, paid, ",".join(txs) or None, None, None, True
+        )
+    if len(attempted) == 1:
+        return one
+    return ScreenResult(True, "clean", (), "clean", None, 200, paid, ",".join(txs) or None, None, None, True)
+
+
+def _partial_aggregate(pieces: list, attempted: list, skipped: list, spans: list, hit: bool, paid: int, txs: list) -> ScreenResult:
+    """A failed or uncalled window. Never a full clean or injection screen."""
+    merged = merge_spans(spans) if hit else ()
+    verdict = "injection" if hit else None
+    failed_starts = [offset for offset, result in attempted if not _window_ok(result)] + list(skipped)
+    by_offset = dict(attempted)
+    window_txs = []
+    for offset, _piece in pieces:
+        result = by_offset.get(offset)
+        window_txs.append((offset, result.transaction if result and result.transaction else ""))
+    paid_rows = [result for _offset, result in attempted if result.paid_atomic > 0]
+    if not paid_rows:
+        settled = None
+    elif all(result.settled is True for result in paid_rows):
+        settled = True
+    else:
+        settled = False
+    status = None
+    for _offset, result in attempted:
+        if not _window_ok(result):
+            status = result.status_code
+            break
+    grounded = True if verdict == "injection" and merged else None
+    return ScreenResult(
+        screened=False,
+        verdict=verdict,
+        spans=merged,
+        reason="partial_screen",
+        error=_partial_error(failed_starts, paid, settled, window_txs),
+        status_code=status,
+        paid_atomic=paid,
+        transaction=",".join(txs) or None,
+        settled=settled,
+        latency_s=None,
+        grounded=grounded,
+    )
 
 
 def screen_text(
     text: str,
     source: Optional[str] = None,
-    max_chunks: int = 3,
+    max_chunks: int = DEFAULT_MAX_CHUNKS,
     client: Optional[ScreenClient] = None,
 ) -> ScreenResult:
-    """Screen text of any length in pieces of up to 20000 characters.
+    """Screen text of any length in windows of up to 20000 characters.
 
-    At most max_chunks pieces are screened (each is one paid call). The
-    result is injection if any piece is, with span offsets relative to the
-    whole text; clean only if every piece was screened clean; otherwise
-    unscreened. Never raises.
+    Windows overlap by 2000 characters. At most max_chunks windows are
+    screened, and each window is one paid call. Offsets are shifted by the
+    window start. Duplicate and contained spans are merged, the rest are
+    sorted by start, and at most 8 spans are returned. When every attempted
+    window succeeds, the result is injection if any window is, and clean only
+    if every window was clean. A non-200, an unscreened window, text_too_long,
+    or a window left uncalled because of max_chunks is partial_screen: screened
+    is false, an injection already found is kept, and a clean window is not
+    reported as clean. settled is true only when every window that paid has
+    settled. One window and no truncation returns that call's result.
+    Never raises.
     """
     client = client or ScreenClient()
     try:
-        pieces = [(o, p) for o, p in split_text(text or "") if p.strip()]
+        limit = max(1, int(max_chunks))
+        pieces = [(offset, piece) for offset, piece in split_text(text or "") if piece.strip()]
         if not pieces:
             return unscreened("empty_text", "text is empty")
-        spans, paid, txs, all_clean, first_fail, hit = [], 0, [], True, None, False
-        for idx, (offset, piece) in enumerate(pieces):
-            if idx >= max(1, int(max_chunks)):
-                all_clean = False
-                first_fail = first_fail or unscreened(
-                    "text_too_long", f"only the first {max_chunks} pieces of 20000 characters were screened"
-                )
-                break
-            r = client.screen(piece, source)
-            paid += r.paid_atomic
-            if r.transaction:
-                txs.append(r.transaction)
-            if r.injection:
+        spans = []
+        paid = 0
+        txs = []
+        attempted = []
+        skipped = []
+        hit = False
+        for offset, piece in pieces:
+            if len(attempted) >= limit:
+                skipped.append(offset)
+                continue
+            result = client.screen(piece, source)
+            attempted.append((offset, result))
+            paid += result.paid_atomic
+            if result.transaction:
+                txs.append(result.transaction)
+            if _window_ok(result) and result.injection:
                 hit = True
-                for s in r.spans:
-                    spans.append(
-                        Span(s.text, None if s.start is None else s.start + offset, None if s.end is None else s.end + offset, s.grounded)
-                    )
-                all_clean = False
-            elif not r.clean:
-                all_clean = False
-                first_fail = first_fail or r
-        if hit:
-            return ScreenResult(True, "injection", tuple(spans), "injection", None, 200, paid, ",".join(txs) or None, None, None, True)
-        if all_clean:
-            return ScreenResult(True, "clean", (), "clean", None, 200, paid, ",".join(txs) or None, None, None, True)
-        f = first_fail or unscreened("internal_error", "no result")
-        return unscreened(f.reason, f.error or "", status_code=f.status_code, paid_atomic=paid)
+                for span in result.spans:
+                    spans.append(_shift_span(span, offset))
+        failed = [offset for offset, result in attempted if not _window_ok(result)]
+        if not failed and not skipped:
+            return _success_aggregate(attempted, spans, hit, paid, txs)
+        if len(attempted) == 1 and not skipped:
+            return attempted[0][1]
+        return _partial_aggregate(pieces, attempted, skipped, spans, hit, paid, txs)
     except Exception as exc:
         log.warning("grounded-screen internal error: %s", type(exc).__name__)
         return unscreened("internal_error", f"internal error: {type(exc).__name__}")

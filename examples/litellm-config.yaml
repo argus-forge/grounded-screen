@@ -10,5 +10,5 @@ guardrails:
       default_on: true
       on_injection: block        # block, mask or flag
       fail_closed: false         # true also blocks results that could not be screened
-      max_chunks: 3              # pieces of 20000 characters screened per result
+      max_chunks: 10             # windows of 20000 characters screened per result
       mcp_block_behavior: tool_result   # LiteLLM option: tool_result (default) or raise

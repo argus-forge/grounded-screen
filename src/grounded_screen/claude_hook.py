@@ -20,8 +20,8 @@ Environment:
   GROUNDED_SCREEN_HOOK_MODE   "stop" (default) adds continue false so Claude
                               stops until the user replies; "warn" only adds
                               the block reason next to the tool result.
-  GROUNDED_SCREEN_MAX_CHUNKS  pieces of 20000 characters screened per result
-                              (default 3, each one paid call).
+  GROUNDED_SCREEN_MAX_CHUNKS  windows of 20000 characters screened per result
+                              (default 10, each one paid call).
   plus the client variables (GROUNDED_SCREEN_KEY and the caps).
 """
 from __future__ import annotations
@@ -138,9 +138,9 @@ def run(payload: object, screen=screen_text) -> Optional[dict]:
     if not text.strip():
         return None
     try:
-        max_chunks = int(os.environ.get(CHUNKS_ENV, "") or 3)
+        max_chunks = int(os.environ.get(CHUNKS_ENV, "") or 10)
     except ValueError:
-        max_chunks = 3
+        max_chunks = 10
     result = screen(text, source=source_for(tool_name), max_chunks=max_chunks)
     if not result.injection:
         if not result.screened:

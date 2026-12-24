@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Optional
 
-from .client import ScreenClient, screen_text
+from .client import screen_text
 
 
 def _imports():
@@ -64,10 +64,7 @@ def screen_tool():
         Returns the screen result. screened is false when there is no verdict.
         This never raises.
         """
-        if len(text) <= 20000:
-            result = ScreenClient().screen(text, source="tool")
-        else:
-            result = screen_text(text, source="tool", max_chunks=1)
+        result = screen_text(text, source="tool")
         return result.to_dict()
 
     return grounded_screen
@@ -114,10 +111,7 @@ def _screen_result_message(request: Any, result: Any, on_injection: str, tool_me
     text = _message_text(result.content)
     if not text.strip():
         return result
-    if len(text) <= 20000:
-        screened = ScreenClient().screen(text, source="tool")
-    else:
-        screened = screen_text(text, source="tool", max_chunks=1)
+    screened = screen_text(text, source="tool")
     if not screened.injection:
         return result
     call_id = ""

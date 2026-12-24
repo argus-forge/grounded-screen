@@ -14,7 +14,7 @@ from .client import SOURCES, screen_text
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="grounded-screen", description=__doc__)
     parser.add_argument("--source", choices=SOURCES, default=None)
-    parser.add_argument("--max-chunks", type=int, default=3)
+    parser.add_argument("--max-chunks", type=int, default=10)
     args = parser.parse_args(argv)
     text = sys.stdin.read()
     result = screen_text(text, source=args.source, max_chunks=args.max_chunks)

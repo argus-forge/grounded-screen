@@ -95,7 +95,7 @@ export GROUNDED_SCREEN_DAILY_CAP_USDC=0.50    # optional, default 0.50</code></p
       default_on: true
       on_injection: block        # block, mask or flag
       fail_closed: false
-      max_chunks: 3
+      max_chunks: 10
       mcp_block_behavior: tool_result</code></pre></li>
 </ol>
 
@@ -207,7 +207,7 @@ with <code>grounded-screen-mcp</code>. The registry name in <code>server.json</c
   "mcpServers": {
     "grounded-screen": {
       "command": "uvx",
-      "args": ["--from", "grounded-screen[mcp]==0.3.0", "grounded-screen-mcp"],
+      "args": ["--from", "grounded-screen[mcp]==0.3.1", "grounded-screen-mcp"],
       "env": {"GROUNDED_SCREEN_KEY": "..."}
     }
   }

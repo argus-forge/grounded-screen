@@ -25,7 +25,7 @@ Interfaces used, from the official MCP Python SDK (package mcp 2.3.0):
 """
 from __future__ import annotations
 
-from .client import ExtractClient, ScreenClient
+from .client import ExtractClient, screen_text
 
 # Published wording: https://extract.sentinelintel.org/ the opening paragraph,
 # plus the schema limits on that page. Caps are the client ceilings.
@@ -46,12 +46,13 @@ EXTRACT_DESCRIPTION = (
 SCREEN_DESCRIPTION = (
     "Screen tool results for prompt injection before your agent reads them. Send "
     "untrusted text and get back a verdict, injection or clean, plus the suspicious "
-    "spans with character offsets. Each call costs 0.003 USDC on Base (3000 atomic "
+    "spans with character offsets. Each window costs 0.003 USDC on Base (3000 atomic "
     "units, network eip155:8453), paid per request over x402, with no account or API "
-    "key. Text is 1 to 20000 characters. The client refuses to pay more than 0.003 "
-    "USDC for one call. Screen and extract share a daily cap, default 0.50 USDC. A "
-    "network error, a timeout, a 5xx, or a cap hit returns screened false and does "
-    "not raise."
+    "key. Text longer than 20000 characters is split into windows of 20000 characters "
+    "with a 2000 character overlap. Each window is one paid call. The client refuses "
+    "to pay more than 0.003 USDC for one call. Screen and extract share a daily cap, "
+    "default 0.50 USDC. A network error, a timeout, a 5xx, or a cap hit returns "
+    "screened false and does not raise."
 )
 
 
@@ -105,9 +106,9 @@ def build_server():
 
     @server.tool(description=SCREEN_DESCRIPTION)
     def grounded_screen(text: str) -> dict:
-        """Screen one text for prompt injection. One paid /screen call. Never raises."""
+        """Screen one text for prompt injection. One paid call per window. Never raises."""
         try:
-            return ScreenClient().screen(text, source="tool").to_dict()
+            return screen_text(text, source="tool").to_dict()
         except Exception:
             return _internal("screen")
 

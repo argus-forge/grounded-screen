@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+* `screen_text` splits long text into windows of 20000 characters with a 2000 character overlap, preferring a line break inside the last 2000 characters of a window. Span offsets are shifted by the window start. Duplicate ranges and spans contained in another span are merged, the rest are sorted by start, and at most 8 spans are returned. The default `max_chunks` is 10. Each window is one paid call at 0.003 USDC. When every window succeeds, the aggregate is unchanged: injection if any window is, clean only if all are, `settled` left unset. A non-200, an unscreened window, or a window left uncalled past `max_chunks` is `partial_screen` with `screened` false. An injection already found stays on the verdict, and a failed window is never reported as clean. `paid_atomic` is the total paid. `settled` is true only when every window that paid has settled. The server is unchanged. This version is staged and not published.
+
 ## 0.3.0
 
 * stdio MCP server with tools grounded_extract and grounded_screen. grounded_extract calls the extract client. grounded_screen calls the screen client. A network error, a timeout, a 5xx, or a cap hit returns a result and does not raise. Console script grounded-screen-mcp. Optional extra: mcp. server.json names the server io.github.argus-forge/grounded-screen. This release does not publish that file to the MCP registry.

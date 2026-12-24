@@ -31,7 +31,7 @@ config.yaml litellm_params read here (besides LiteLLM's own):
       mask   replace each suspicious span with a marker and let the rest through
       flag   log a warning and let the result through unchanged
   fail_closed: false (default). true blocks results that could not be screened.
-  max_chunks: 3. Pieces of 20000 characters screened per tool result.
+  max_chunks: 10. Windows of 20000 characters screened per tool result.
   screen_url: override the endpoint URL (default https://extract.sentinelintel.org/screen).
 """
 from __future__ import annotations
@@ -97,7 +97,7 @@ class GroundedScreenGuardrail(CustomGuardrail):
         self,
         on_injection: str = "block",
         fail_closed: bool = False,
-        max_chunks: int = 3,
+        max_chunks: int = 10,
         screen_url: Optional[str] = None,
         **kwargs,
     ):

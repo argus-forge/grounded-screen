@@ -1,6 +1,6 @@
 """grounded-screen: screen tool results, and extract grounded JSON, before an agent trusts them."""
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 from .client import (  # noqa: E402
     ExtractClient,

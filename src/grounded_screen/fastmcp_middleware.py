@@ -53,17 +53,14 @@ def _result_text(result, tool_result) -> str:
 
 
 async def _after(result, on_injection: str, tool_error, tool_result, text_content):
-    from .client import ScreenClient, screen_text
+    from .client import screen_text
 
     if not isinstance(result, tool_result):
         return result
     text = _result_text(result, tool_result)
     if not text.strip():
         return result
-    if len(text) <= 20000:
-        screened = await asyncio.to_thread(ScreenClient().screen, text, "tool")
-    else:
-        screened = await asyncio.to_thread(screen_text, text, "tool", 1)
+    screened = await asyncio.to_thread(screen_text, text, "tool")
     if not screened.injection:
         return result
     if on_injection == "block":

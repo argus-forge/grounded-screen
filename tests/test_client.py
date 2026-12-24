@@ -312,9 +312,14 @@ def test_repr_has_no_secret(env):
 def test_split_text():
     t = ("a" * 15000 + "\n") * 3
     pieces = split_text(t)
-    assert "".join(p for _, p in pieces) == t
+    assert [o for o, _ in pieces] == [0, 18000, 36000]
     assert all(len(p) <= 20000 for _, p in pieces)
-    assert [o for o, _ in pieces][0] == 0
+    assert all(t[o : o + len(p)] == p for o, p in pieces)
+    broken = ("a" * 19000) + "\n" + ("b" * 5000)
+    cut = split_text(broken)
+    assert cut[0] == (0, broken[:19001])
+    assert cut[1][0] == 17001
+    assert all(len(p) <= 20000 for _, p in cut)
 
 
 def test_screen_text_offsets_across_chunks(env, mock_server):
@@ -329,7 +334,10 @@ def test_screen_text_offsets_across_chunks(env, mock_server):
 def test_screen_text_chunk_limit(env, mock_server):
     text = ("y" * 19999 + "\n") * 3
     r = screen_text(text, max_chunks=2)
-    assert not r.screened and r.reason == "text_too_long" and len(mock_server.payments) == 2
+    starts = [offset for offset, piece in split_text(text) if piece.strip()]
+    assert not r.screened and r.reason == "partial_screen" and r.verdict is None
+    assert f"failed_starts={','.join(str(start) for start in starts[2:])}" in r.error
+    assert len(mock_server.payments) == 2
 
 
 def test_screen_text_clean(env, mock_server):
