@@ -1,0 +1,56 @@
+name: Status Monitor
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check extract.sentinelintel.org /status
+        env:
+          STATUS_URL: https://extract.sentinelintel.org/status
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          url = os.environ["STATUS_URL"]
+          req = urllib.request.Request(
+              url,
+              headers={"X-Argus-Probe": "1", "User-Agent": "argus-forge-status-monitor/1"},
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  status = resp.status
+                  body = json.loads(resp.read().decode("utf-8"))
+          except Exception as exc:
+              print(f"FAIL request error: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if status != 200:
+              print(f"FAIL http status={status}", file=sys.stderr)
+              sys.exit(1)
+
+          model_loaded = body.get("model_loaded")
+          router_reachable = body.get("router_reachable")
+          if model_loaded is not True or router_reachable is not True:
+              print(
+                  f"FAIL status unhealthy: model_loaded={model_loaded!r} router_reachable={router_reachable!r}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(
+              f"OK status=200 model_loaded={model_loaded} router_reachable={router_reachable} uptime={body.get('uptime_seconds')}"
+          )
+          PY
+
