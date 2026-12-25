@@ -334,10 +334,9 @@ def test_screen_text_offsets_across_chunks(env, mock_server):
 def test_screen_text_chunk_limit(env, mock_server):
     text = ("y" * 19999 + "\n") * 3
     r = screen_text(text, max_chunks=2)
-    starts = [offset for offset, piece in split_text(text) if piece.strip()]
-    assert not r.screened and r.reason == "partial_screen" and r.verdict is None
-    assert f"failed_starts={','.join(str(start) for start in starts[2:])}" in r.error
-    assert len(mock_server.payments) == 2
+    assert not r.screened and r.reason == "text_too_long" and r.verdict is None
+    assert r.paid_atomic == 0
+    assert len(mock_server.payments) == 0
 
 
 def test_screen_text_clean(env, mock_server):

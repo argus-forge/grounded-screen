@@ -30,7 +30,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -48,7 +48,7 @@ USDC_DECIMALS = 6
 PER_CALL_CAP_ATOMIC = 3000  # 0.003 USDC, the hard ceiling for /screen
 EXTRACT_PER_CALL_CAP_ATOMIC = 5000  # 0.005 USDC, the hard ceiling for /extract
 DEFAULT_DAILY_CAP_USDC = "0.50"
-DEFAULT_TIMEOUT_S = 20.0
+DEFAULT_TIMEOUT_S = 95.0
 MAX_TEXT = 20000
 WINDOW_OVERLAP = 2000
 MAX_SPANS = 8
@@ -92,9 +92,10 @@ class ScreenResult:
     (missing_key, bad_key, per_call_cap, daily_cap, network_error, timeout,
     server_error, unexpected_status, payment_rejected, malformed_response,
     offer_mismatch, payment_error, empty_text, text_too_long, partial_screen,
-    internal_error). partial_screen means at least one window failed or was
-    not called. Its verdict stays "injection" when any screened window found
-    one, and it is never "clean".
+    internal_error). partial_screen means at least one window failed. A text
+    that needs more windows than max_chunks is text_too_long and is not paid.
+    A partial verdict stays "injection" when any screened window found one,
+    and it is never "clean".
     """
 
     screened: bool
@@ -347,6 +348,34 @@ class TransportError(Exception):
     pass
 
 
+def _explicitly_uncharged(resp: HttpResponse, settle: Optional[dict]) -> bool:
+    """A 200 the server marked free, or a success receipt with no transfer."""
+    header = resp.header("X-Json-Endpoint-Charged")
+    if header is not None and header.strip().lower() == "no":
+        return True
+    if not settle or not settle.get("success"):
+        return False
+    transaction = str(settle.get("transaction") or "").strip()
+    return transaction == "" and str(settle.get("amount")) == "0"
+
+
+def _keeps_reservation(resp: HttpResponse, settle: Optional[dict]) -> bool:
+    """Keep the daily-cap hold only when a transaction hash shows a charge."""
+    if _explicitly_uncharged(resp, settle):
+        return False
+    if not settle or not settle.get("success"):
+        return False
+    return bool(str(settle.get("transaction") or "").strip())
+
+
+def _stamp_transaction(result, settle: Optional[dict]):
+    """Put the settled transaction on a result whose body could not be parsed."""
+    transaction = str((settle or {}).get("transaction") or "").strip()
+    if not transaction or getattr(result, "transaction", None):
+        return result
+    return replace(result, transaction=transaction, settled=True if (settle or {}).get("success") else result.settled)
+
+
 def urllib_post(url: str, body: bytes, headers: dict, timeout: float) -> HttpResponse:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
@@ -526,10 +555,12 @@ class ScreenClient:
             if paid.status == 402:
                 return self._fail("payment_rejected", "the service refused the payment", status_code=402)
             return self._status_failure(paid)
-        result = parse_ok(paid, paid=amount if settle and settle.get("success") else 0, settle=settle)
-        if not (settle and settle.get("success")):
+        keeps = _keeps_reservation(paid, settle)
+        result = parse_ok(paid, paid=amount if keeps else 0, settle=settle)
+        if not keeps:
             ledger.release(amount)
-        return result
+            return result
+        return _stamp_transaction(result, settle)
 
     # ---------------------------------------------------------------- helpers
 
@@ -620,7 +651,12 @@ class ScreenClient:
             from x402.http.utils import decode_payment_response_header
 
             st = decode_payment_response_header(header)
-            return {"success": bool(st.success), "transaction": st.transaction, "network": str(st.network)}
+            return {
+                "success": bool(st.success),
+                "transaction": st.transaction or "",
+                "network": str(st.network),
+                "amount": None if st.amount is None else str(st.amount),
+            }
         except Exception:
             return None
 
@@ -940,13 +976,15 @@ def screen_text(
     Windows overlap by 2000 characters. At most max_chunks windows are
     screened, and each window is one paid call. Offsets are shifted by the
     window start. Duplicate and contained spans are merged, the rest are
-    sorted by start, and at most 8 spans are returned. When every attempted
-    window succeeds, the result is injection if any window is, and clean only
-    if every window was clean. A non-200, an unscreened window, text_too_long,
-    or a window left uncalled because of max_chunks is partial_screen: screened
-    is false, an injection already found is kept, and a clean window is not
-    reported as clean. settled is true only when every window that paid has
-    settled. One window and no truncation returns that call's result.
+    sorted by start, and at most 8 spans are returned. When the text needs
+    more windows than max_chunks, the result is text_too_long and no window
+    is called. When every attempted window succeeds, the result is injection
+    if any window is, and clean only if every window was clean. The first
+    non-200 or unscreened window stops the loop, so no later window is paid.
+    That result is partial_screen when more than one window was attempted:
+    screened is false, an injection already found is kept, and a clean window
+    is not reported as clean. settled is true only when every window that
+    paid has settled. One window and no failure returns that call's result.
     Never raises.
     """
     client = client or ScreenClient()
@@ -955,6 +993,12 @@ def screen_text(
         pieces = [(offset, piece) for offset, piece in split_text(text or "") if piece.strip()]
         if not pieces:
             return unscreened("empty_text", "text is empty")
+        if len(pieces) > limit:
+            return unscreened(
+                "text_too_long",
+                f"text needs {len(pieces)} windows, over the maximum of {limit}",
+                paid_atomic=0,
+            )
         spans = []
         paid = 0
         txs = []
@@ -962,9 +1006,6 @@ def screen_text(
         skipped = []
         hit = False
         for offset, piece in pieces:
-            if len(attempted) >= limit:
-                skipped.append(offset)
-                continue
             result = client.screen(piece, source)
             attempted.append((offset, result))
             paid += result.paid_atomic
@@ -974,6 +1015,8 @@ def screen_text(
                 hit = True
                 for span in result.spans:
                     spans.append(_shift_span(span, offset))
+            if not _window_ok(result):
+                break
         failed = [offset for offset, result in attempted if not _window_ok(result)]
         if not failed and not skipped:
             return _success_aggregate(attempted, spans, hit, paid, txs)

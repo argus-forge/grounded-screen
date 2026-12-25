@@ -271,7 +271,7 @@ binary named `grounded-screen` is the stdin screener, so start the MCP server wi
   "mcpServers": {
     "grounded-screen": {
       "command": "uvx",
-      "args": ["--from", "grounded-screen[mcp]==0.3.1", "grounded-screen-mcp"],
+      "args": ["--from", "grounded-screen[mcp]==0.3.2", "grounded-screen-mcp"],
       "env": {
         "GROUNDED_SCREEN_KEY": "..."
       }
@@ -362,16 +362,18 @@ elif not result.screened:
 ```
 
 `screen()` takes 1 to 20000 characters. `screen_text()` splits longer text into windows of
-20000 characters with a 2000 character overlap and screens at most `max_chunks` of them
-(default 10, each window is one paid call). If any window is a non-200, is not screened,
-or is left uncalled because of `max_chunks`, the aggregate is `partial_screen`: `screened`
-is false, an injection from a window that did screen is kept, and the verdict is never
-`clean`. `paid_atomic` is the total. `settled` is true only when every window that paid
-has settled. The error string lists the failed window starts and each window's transaction.
+20000 characters with a 2000 character overlap. When the text needs more windows than
+`max_chunks` (default 10), the result is `text_too_long` and nothing is paid. Otherwise
+each window is one paid call, and the first window that is a non-200 or is not screened
+stops the loop so no later window is paid. That stopped call is `partial_screen` when
+more than one window was attempted: `screened` is false, an injection from a window that
+did screen is kept, and the verdict is never `clean`. `paid_atomic` is the total.
+`settled` is true only when every window that paid has settled. The error string lists
+the failed window starts and each window's transaction.
 There is also a command line tool: `echo "some text" | grounded-screen`.
 
-`ScreenResult.screened` is true only when every attempted window returned a verdict and
-none were left uncalled. `reason` is then `injection` or `clean`. Otherwise it is one of
+`ScreenResult.screened` is true only when every attempted window returned a verdict.
+`reason` is then `injection` or `clean`. Otherwise it is one of
 `missing_key`, `bad_key`, `per_call_cap`, `daily_cap`, `network_error`, `timeout`,
 `server_error`, `unexpected_status`, `payment_rejected`, `malformed_response`,
 `offer_mismatch`, `payment_error`, `empty_text`, `text_too_long`, `partial_screen` or
@@ -385,7 +387,7 @@ when the schema is not a JSON object. That refusal happens before any payment.
 | `GROUNDED_SCREEN_DAILY_CAP_USDC` | `0.50` | Most USDC paid per UTC day. |
 | `GROUNDED_SCREEN_MAX_PER_CALL_USDC` | `0.003` | Can lower the per call cap, never raise it. |
 | `GROUNDED_SCREEN_STATE_FILE` | `~/.local/state/grounded-screen/spend.json` | Daily spend ledger (also honors `XDG_STATE_HOME`). |
-| `GROUNDED_SCREEN_TIMEOUT` | `20` | Seconds per HTTP request. |
+| `GROUNDED_SCREEN_TIMEOUT` | `95` | Seconds per HTTP request. |
 | `GROUNDED_SCREEN_URL` | `https://extract.sentinelintel.org/screen` | Screen endpoint. |
 | `GROUNDED_EXTRACT_URL` | `https://extract.sentinelintel.org/extract` | Extract endpoint. |
 | `GROUNDED_SCREEN_PAY_TO` | the service address | Pay-to address the 402 offer must name. |

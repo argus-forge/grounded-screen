@@ -135,13 +135,12 @@ def test_past_max_chunks_is_text_too_long(env):
     text = "z" * 200000
     assert len(split_text(text)) == 11
     result = screen_text(text, client=ScreenClient(post=post))
-    starts = [offset for offset, piece in split_text(text) if piece.strip()]
-    assert result.reason == "partial_screen"
+    assert result.reason == "text_too_long"
     assert result.verdict is None
     assert not result.screened
     assert not result.clean
-    assert f"failed_starts={','.join(str(start) for start in starts[10:])}" in result.error
-    assert len(calls) == 10
+    assert result.paid_atomic == 0
+    assert len(calls) == 0
 
 
 def test_short_inputs_send_the_same_body_as_screen(env):

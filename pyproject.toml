@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "grounded-screen"
-version = "0.3.1"
+version = "0.3.2"
 description = "Screen tool results for prompt injection, and extract grounded JSON, before an AI agent trusts them. Pay per call with x402 on Base."
 readme = "README.md"
 license = "MIT"

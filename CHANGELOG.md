@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+* The default HTTP timeout is 95 seconds. `screen_text` returns `text_too_long` before any paid call when the text needs more windows than `max_chunks`, and it stops at the first failed window so later windows are not paid. A 200 marked `X-Json-Endpoint-Charged: no`, or a success receipt with an empty transaction and amount 0, is recorded as `paid_atomic` 0 and releases its daily-cap reservation. A malformed 200 that already settled keeps the transaction hash and does not release that reservation.
+
 ## 0.3.1
 
 * `screen_text` splits long text into windows of 20000 characters with a 2000 character overlap, preferring a line break inside the last 2000 characters of a window. Span offsets are shifted by the window start. Duplicate ranges and spans contained in another span are merged, the rest are sorted by start, and at most 8 spans are returned. The default `max_chunks` is 10. Each window is one paid call at 0.003 USDC. When every window succeeds, the aggregate is unchanged: injection if any window is, clean only if all are, `settled` left unset. A non-200, an unscreened window, or a window left uncalled past `max_chunks` is `partial_screen` with `screened` false. An injection already found stays on the verdict, and a failed window is never reported as clean. `paid_atomic` is the total paid. `settled` is true only when every window that paid has settled. The server is unchanged. This version is staged and not published.
