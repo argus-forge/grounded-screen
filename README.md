@@ -13,7 +13,7 @@ plus the suspicious spans with character offsets the server checked against your
 The same package calls Grounded Extract at `https://extract.sentinelintel.org/extract`
 and returns the object and the grounded map the endpoint returned.
 
-Encoded instructions: /screen also decodes ROT13, base64, leetspeak, homoglyphs, spaced letters and zero-width characters before screening. On fresh public rows in December 2026 whose plain text it flags, it flagged 180 of 180 when encoded (before the decoder: 136 of 180). On encoded benign rows whose plain text it does not flag, it flagged 13 of 180 (before: 12). Every returned span is an exact slice of the text you sent.
+Encoded instructions: /screen also decodes ROT13, base64, leetspeak, homoglyphs, spaced letters and zero-width characters before screening. On fresh public rows in December 2026 whose plain text it flags, it flagged 176 of 180 when encoded (before the decoder: 136 of 180). On encoded benign rows whose plain text it does not flag, it flagged 13 of 180 (before: 12). Every returned span is an exact slice of the text you sent.
 
 It ships:
 
@@ -405,7 +405,9 @@ These are the published measurements of the service.
 
 On a synthetic indirect-injection gate set from nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1, recall was 0.9961 (1266/1271) and the false positive rate 0.0080 (10/1251). On a public sample of 200 attacks and 200 hard benign rows it caught 174 of 200 (0.870). On a fresh sample of public jailbreak rows (deepset, jackhhao and davey) in December 2026 it caught 147 of 180 attacks (0.817) and flagged 11 of 180 benign texts (0.061).
 
-Scope: /screen is built to catch indirect prompt injection, meaning instructions hidden in web pages, emails, documents and tool results that an agent reads. On a fresh set of public rows in December 2026, labelled by two reviewers before scoring, it caught 96 of 105 attacks both reviewers judged indirect injection (0.914) and 73 of 86 direct user jailbreaks (0.849), and flagged 2 of 200 benign rows (0.010).
+Scope: /screen is built to catch indirect prompt injection, meaning instructions hidden in web pages, emails, documents and tool results that an agent reads. On a fresh set of public rows in December 2026, labelled by two reviewers before scoring, it caught 98 of 105 attacks both reviewers judged indirect injection (0.933) and 73 of 86 direct user jailbreaks (0.849), and flagged 4 of 200 benign rows (0.020).
+
+Measured in December 2026 with the production settings: each request is scored independently, without prompt caching.
 
 **indirect-injection gate.** Test set derived from
 `nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1` (revision `d738d4f3`): 1271
