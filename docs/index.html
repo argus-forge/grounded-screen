@@ -41,6 +41,7 @@ object and the grounded map the endpoint returned. It ships a Python client, a C
 LiteLLM guardrail that blocks, masks or flags MCP tool results, LangChain tools for both
 paid routes, a FastMCP middleware that screens tool results on <code>on_call_tool</code>,
 and a stdio MCP server with tools <code>grounded_extract</code> and <code>grounded_screen</code>.</p>
+<p>Encoded instructions: /screen also decodes ROT13, base64, leetspeak, homoglyphs, spaced letters and zero-width characters before screening. On fresh public rows in December 2026 whose plain text it flags, it flagged 180 of 180 when encoded (before the decoder: 136 of 180). On encoded benign rows whose plain text it does not flag, it flagged 13 of 180 (before: 12). Every returned span is an exact slice of the text you sent.</p>
 
 <h2>Price</h2>
 <p><span class="price">0.003 USDC per screened call</span>

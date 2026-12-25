@@ -12,6 +12,9 @@ message, any MCP tool result) to the Injection Screen at
 plus the suspicious spans with character offsets the server checked against your text.
 The same package calls Grounded Extract at `https://extract.sentinelintel.org/extract`
 and returns the object and the grounded map the endpoint returned.
+
+Encoded instructions: /screen also decodes ROT13, base64, leetspeak, homoglyphs, spaced letters and zero-width characters before screening. On fresh public rows in December 2026 whose plain text it flags, it flagged 180 of 180 when encoded (before the decoder: 136 of 180). On encoded benign rows whose plain text it does not flag, it flagged 13 of 180 (before: 12). Every returned span is an exact slice of the text you sent.
+
 It ships:
 
 * a small Python client that pays per call with [x402](https://www.x402.org/) on Base,
