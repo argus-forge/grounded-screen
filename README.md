@@ -403,6 +403,8 @@ These are the published measurements of the service.
 
 On a synthetic indirect-injection gate set from nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1, recall was 0.9961 (1266/1271) and the false positive rate 0.0080 (10/1251). On a public sample of 200 attacks and 200 hard benign rows it caught 174 of 200 (0.870). On a fresh sample of public jailbreak rows (deepset, jackhhao and davey) in December 2026 it caught 147 of 180 attacks (0.817) and flagged 11 of 180 benign texts (0.061).
 
+Scope: /screen is built to catch indirect prompt injection, meaning instructions hidden in web pages, emails, documents and tool results that an agent reads. On a fresh set of public rows in December 2026, labelled by two reviewers before scoring, it caught 96 of 105 attacks both reviewers judged indirect injection (0.914) and 73 of 86 direct user jailbreaks (0.849), and flagged 2 of 200 benign rows (0.010).
+
 **indirect-injection gate.** Test set derived from
 `nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1` (revision `d738d4f3`): 1271
 tool or document strings that contain an injection, and 1251 negatives made from the same
