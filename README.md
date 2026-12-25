@@ -467,3 +467,40 @@ MIT. Copyright (c) 2026 Argus Forge LLC.
 
 The post-cutoff instruction-heavy set is the Prompt Injection Benchmark (Apache-2.0):
 https://huggingface.co/datasets/DaveyD347/prompt-injection-benchmark
+## Coinbase AgentKit
+
+Use `grounded_screen.agentkit` to expose `screen_text` as a Coinbase AgentKit
+action provider. The action pays with the agent's own `EvmWalletProvider`
+over x402 on Base mainnet and enforces the same per-call cap, daily cap, and
+`payTo` checks as `ScreenClient`.
+
+```python
+from grounded_screen.agentkit import grounded_screen_action_provider
+
+provider = grounded_screen_action_provider()
+# Pass provider in AgentKitConfig(wallet_provider=wallet, action_providers=[provider])
+```
+
+Runnable example: `examples/agentkit_example.py` (`--dry-run` uses an in-memory mock).
+
+## OpenAI Agents SDK
+
+Use `grounded_screen.openai_agents` to attach a `tool_output_guardrail` that
+screens every tool result with `screen_text` before the model sees it.
+Default `mode="trip"` raises a tripwire on `injection` or `partial_screen`;
+`mode="redact"` replaces only the returned spans via `reject_content` on a
+complete screened injection, and trips on `partial_screen`, when 8 spans
+(`MAX_SPANS`) are returned, when any span lacks offsets, or when a span's
+text is not found at its slice. Unscreened results never return `allow`: with
+default `fail_closed=False`, the guardrail returns `reject_content` with a
+fixed notice naming the reason followed by the output; set `fail_closed=True`
+to raise a tripwire instead.
+
+```python
+from grounded_screen.openai_agents import grounded_screen_tool_output_guardrail
+
+guardrail = grounded_screen_tool_output_guardrail(mode="trip")  # or mode="redact"
+# Attach via @function_tool(tool_output_guardrails=[guardrail])
+```
+
+Runnable example: `examples/openai_agents_example.py` (`--dry-run` uses an in-memory mock).

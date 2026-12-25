@@ -428,6 +428,7 @@ class ScreenClient:
     timeout: Optional[float] = None
     state_file: Optional[Path] = None
     post: Callable[..., HttpResponse] = field(default=urllib_post, repr=False)
+    signer: Optional[object] = field(default=None, repr=False)
 
     def __repr__(self) -> str:  # never shows anything secret
         return f"ScreenClient(url={self._url()!r})"
@@ -479,17 +480,19 @@ class ScreenClient:
     def _paid(self, body: bytes, parse_ok: Callable):
         """POST body, pay the 402, and parse a 200. Never raises out of screen()."""
         base_headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
-        raw_key = os.environ.get(KEY_ENV, "").strip()
-        if not raw_key:
-            return self._fail("missing_key", f"{KEY_ENV} is not set")
-        try:
-            from eth_account import Account
+        account = None
+        if self.signer is None:
+            raw_key = os.environ.get(KEY_ENV, "").strip()
+            if not raw_key:
+                return self._fail("missing_key", f"{KEY_ENV} is not set")
+            try:
+                from eth_account import Account
 
-            account = Account.from_key(raw_key)
-        except Exception:
-            return self._fail("bad_key", f"{KEY_ENV} is not a valid private key")
-        finally:
-            raw_key = None  # drop the local reference
+                account = Account.from_key(raw_key)
+            except Exception:
+                return self._fail("bad_key", f"{KEY_ENV} is not a valid private key")
+            finally:
+                raw_key = None  # drop the local reference
 
         url, timeout = self._url(), self._timeout()
 
@@ -531,7 +534,13 @@ class ScreenClient:
 
             required.accepts = [offer]
             client = x402ClientSync()
-            register_exact_evm_client(client, EthAccountSigner(account), networks=BASE_NETWORK)
+            if self.signer is not None:
+                from eth_account.signers.base import BaseAccount
+
+                evm_signer = EthAccountSigner(self.signer) if isinstance(self.signer, BaseAccount) else self.signer
+            else:
+                evm_signer = EthAccountSigner(account)
+            register_exact_evm_client(client, evm_signer, networks=BASE_NETWORK)
             signed = encode_payment_signature_header(client.create_payment_payload(required))
         except Exception as exc:
             ledger.release(amount)
@@ -615,12 +624,25 @@ class ScreenClient:
     def _choose_offer(self, required):
         expected_pay_to = (os.environ.get(PAY_TO_ENV, "").strip() or DEFAULT_PAY_TO).lower()
         cap = per_call_cap_atomic(ceiling=self._call_ceiling())
+        def _valid_usdc_extra(offer) -> bool:
+            extra = getattr(offer, "extra", None)
+            if not isinstance(extra, dict):
+                return False
+            if extra.get("name") != "USD Coin" or str(extra.get("version")) != "2":
+                return False
+            if str(extra.get("assetTransferMethod") or "").strip().lower() == "permit2":
+                return False
+            if extra.get("permit2"):
+                return False
+            return True
+
         matching = [
             a
             for a in (getattr(required, "accepts", None) or [])
             if getattr(a, "scheme", None) == "exact"
             and str(getattr(a, "network", "")) == BASE_NETWORK
             and str(getattr(a, "asset", "")).lower() == BASE_USDC.lower()
+            and _valid_usdc_extra(a)
         ]
         if not matching:
             return None, self._fail("offer_mismatch", "402 has no exact Base USDC offer", status_code=402)
