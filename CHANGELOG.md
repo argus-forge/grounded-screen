@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.3.5
+
+* 0.3.5 fixes a missing dependency that made 0.3.4 fail. The dependency is x402[evm,extensions], same version range.
+
 ## 0.3.4
 
-* After validBefore, the client reads the Base USDC authorization on chain. It signs one replacement only when that authorization is unused in the block two behind the head, that block is at least 60 seconds past validBefore, and the pending tag is also unused. A used, unreadable, or in-margin authorization is not signed again, and the error names the retry time. This version is built and not published.
+* After validBefore, the client reads the Base USDC authorization on chain. It signs one replacement only when that authorization is unused in the block two behind the head, that block is at least 60 seconds past validBefore, and the pending tag is also unused. A used, unreadable, or in-margin authorization is not signed again, and the error names the retry time.
 
 ## 0.3.2
 
