@@ -68,6 +68,15 @@ TIMEOUT_ENV = "GROUNDED_SCREEN_TIMEOUT"
 PAYMENTS_KEY = "payments"
 PAYMENT_WINDOW_S = 600
 PAY_TO_ENV = "GROUNDED_SCREEN_PAY_TO"
+RPC_ENV = "GROUNDED_SCREEN_BASE_RPC"
+DEFAULT_BASE_RPC = "https://mainnet.base.org"
+BASE_CHAIN_ID = 8453
+# A confirmed block is this many blocks behind the head: two confirmations deep.
+CONFIRMATION_DEPTH = 2
+# The confirmed block's own timestamp must be at least this far past validBefore.
+CHAIN_MARGIN_S = 60
+# keccak256("authorizationState(address,bytes32)")[:4]
+_AUTH_STATE_SELECTOR = bytes.fromhex("e94a0102")
 RECEIPT_LOG_ENV = "GROUNDED_SCREEN_RECEIPT_LOG"
 
 PAYMENT_REQUIRED_HEADER = "PAYMENT-REQUIRED"
@@ -94,8 +103,10 @@ class ScreenResult:
     code: "injection" or "clean" when screened, otherwise why it was not
     (missing_key, bad_key, per_call_cap, daily_cap, network_error, timeout,
     server_error, unexpected_status, payment_rejected, malformed_response,
-    offer_mismatch, payment_error, empty_text, text_too_long, partial_screen,
-    internal_error). partial_screen means at least one window failed. A text
+    offer_mismatch, payment_error, chain_state, empty_text, text_too_long,
+    partial_screen, internal_error). chain_state means the client will not
+    sign again inside the window. partial_screen means at least one window
+    failed. A text
     that needs more windows than max_chunks is text_too_long and is not paid.
     A partial verdict stays "injection" when any screened window found one,
     and it is never "clean".
@@ -275,6 +286,198 @@ class _FileLock:
         return False
 
 
+class ChainUnreadable(Exception):
+    """The Base read did not return a usable authorization state."""
+
+
+def _write_state(path: Path, data: dict) -> None:
+    """Write the state file and force mode 600, whatever the umask is."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    payload = json.dumps(data, sort_keys=True).encode("utf-8")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def _set_aside(path: Path) -> None:
+    """Rename a corrupt state file and leave an unknown marker in its place."""
+    dest = path.with_name(path.name + ".aside")
+    n = 0
+    while dest.exists():
+        n += 1
+        dest = path.with_name(path.name + ".aside-%d" % n)
+    try:
+        os.replace(path, dest)
+    except OSError:
+        return
+    try:
+        _write_state(path, {"unknown": True})
+    except OSError:
+        return
+
+
+def _read_state(path: Path) -> dict:
+    """Load the state file. A corrupt file is set aside and becomes unknown.
+
+    Unknown means a payment cannot be ruled out, so the caller must not sign.
+    A missing file is empty, not corrupt.
+    """
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        _set_aside(path)
+        return {"unknown": True}
+    if not isinstance(data, dict):
+        _set_aside(path)
+        return {"unknown": True}
+    return data
+
+
+def _auth_state_data(authorizer: str, nonce: str) -> str:
+    """ABI calldata for USDC authorizationState(authorizer, nonce)."""
+    addr = authorizer.lower().removeprefix("0x")
+    raw = nonce.lower().removeprefix("0x")
+    if len(addr) != 40 or raw == "" or len(raw) > 64 or any(c not in "0123456789abcdef" for c in addr + raw):
+        raise ChainUnreadable("fields")
+    encoded = _AUTH_STATE_SELECTOR + bytes.fromhex(addr).rjust(32, b"\x00") + bytes.fromhex(raw.rjust(64, "0"))
+    return "0x" + encoded.hex()
+
+
+def decide_resign(
+    chain_id: int,
+    head: int,
+    block_timestamp: int,
+    confirmed_used: bool,
+    pending_used: bool,
+    valid_before: int,
+    window_until: int,
+) -> dict:
+    """Resign only when the confirmed block and the pending block both say unused.
+
+    The confirmed block is already chosen two confirmations back. Its timestamp
+    has to be at least 60 seconds past validBefore. Used, unreadable inputs, or
+    a timestamp inside that margin refuse a new signature. The local clock is
+    not an input.
+    """
+    margin_at = int(valid_before) + CHAIN_MARGIN_S
+    if chain_id != BASE_CHAIN_ID or head < CONFIRMATION_DEPTH:
+        return {"action": "deny", "retry_at": margin_at}
+    if confirmed_used:
+        return {"action": "deny", "retry_at": int(window_until)}
+    if int(block_timestamp) < margin_at:
+        return {"action": "deny", "retry_at": margin_at}
+    if pending_used:
+        return {"action": "deny", "retry_at": margin_at}
+    if not confirmed_used and not pending_used:
+        return {"action": "resign", "retry_at": margin_at}
+    return {"action": "deny", "retry_at": margin_at}
+
+
+class BaseChain:
+    """Read Base USDC authorizationState. Tests pass transport; callers do not."""
+
+    def __init__(self, url: Optional[str] = None, transport: Optional[Callable] = None):
+        self.url = (url or os.environ.get(RPC_ENV, "").strip() or DEFAULT_BASE_RPC)
+        self.transport = transport
+
+    def rpc(self, method: str, params: list):
+        if self.transport is not None:
+            return self.transport(method, params)
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("utf-8")
+        req = urllib.request.Request(
+            self.url,
+            data=body,
+            headers={"content-type": "application/json", "user-agent": USER_AGENT},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (OSError, urllib.error.URLError, TimeoutError, ValueError):
+            raise ChainUnreadable("rpc") from None
+        if not isinstance(data, dict) or data.get("error") is not None or "result" not in data:
+            raise ChainUnreadable("rpc")
+        return data["result"]
+
+    def _used(self, authorizer: str, nonce: str, block: str) -> bool:
+        result = self.rpc("eth_call", [{"to": BASE_USDC, "data": _auth_state_data(authorizer, nonce)}, block])
+        if not isinstance(result, str) or not result.startswith("0x"):
+            raise ChainUnreadable("call")
+        try:
+            value = int(result, 16)
+        except ValueError:
+            raise ChainUnreadable("call") from None
+        if value not in (0, 1):
+            raise ChainUnreadable("state")
+        return value == 1
+
+    def evaluate(self, authorizer: str, nonce: str, valid_before: int, window_until: int) -> dict:
+        """Return action resign or deny, and the unix time a retry is allowed."""
+        margin_at = int(valid_before) + CHAIN_MARGIN_S
+        try:
+            chain = self.rpc("eth_chainId", [])
+            chain_id = int(chain, 16)
+            head = int(self.rpc("eth_blockNumber", []), 16)
+            if chain_id != BASE_CHAIN_ID or head < CONFIRMATION_DEPTH:
+                return {"action": "deny", "retry_at": margin_at}
+            block_hex = hex(head - CONFIRMATION_DEPTH)
+            block = self.rpc("eth_getBlockByNumber", [block_hex, False])
+            if not isinstance(block, dict) or "timestamp" not in block:
+                raise ChainUnreadable("block")
+            timestamp = int(block["timestamp"], 16)
+            confirmed = self._used(authorizer, nonce, block_hex)
+            pending = self._used(authorizer, nonce, "pending")
+        except Exception:
+            return {"action": "deny", "retry_at": margin_at}
+        return decide_resign(chain_id, head, timestamp, confirmed, pending, valid_before, window_until)
+
+
+def _payment_facts(header: str) -> Optional[dict]:
+    """Read authorizer, nonce, and validBefore from a signed payment header.
+
+    Returns None when those fields cannot be read. The caller then resends
+    the stored header instead of signing a new one.
+    """
+    try:
+        from x402.http.utils import decode_payment_signature_header
+
+        payload = decode_payment_signature_header(header)
+    except Exception:
+        return None
+    inner = getattr(payload, "payload", None)
+    if hasattr(inner, "to_dict"):
+        inner = inner.to_dict()
+    elif hasattr(inner, "model_dump"):
+        inner = inner.model_dump(by_alias=True)
+    if not isinstance(inner, dict):
+        return None
+    auth = inner.get("authorization") or {}
+    if hasattr(auth, "model_dump"):
+        auth = auth.model_dump(by_alias=True)
+    if not isinstance(auth, dict):
+        return None
+    nonce = auth.get("nonce")
+    authorizer = auth.get("from") or auth.get("from_address")
+    raw = auth.get("validBefore", auth.get("valid_before"))
+    try:
+        valid_before = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if valid_before <= 0 or not isinstance(nonce, str) or not nonce:
+        return None
+    if not isinstance(authorizer, str) or not authorizer:
+        return None
+    return {"nonce": nonce, "authorizer": authorizer, "valid_before": valid_before}
+
+
 class SpendLedger:
     """Per UTC day spend, in atomic units, kept in a JSON file."""
 
@@ -286,27 +489,24 @@ class SpendLedger:
         return self.clock().astimezone(timezone.utc).strftime("%Y-%m-%d")
 
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        return _read_state(self.path)
 
     def _write(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        _write_state(self.path, data)
 
     def spent_today(self) -> int:
         with _FileLock(self.path):
             data = self._read()
+            if data.get("unknown") is True:
+                return 0
             return int(data.get(self._today(), 0) or 0)
 
     def reserve(self, amount: int, cap: int) -> bool:
         """Record amount for today if today's total stays within cap."""
         with _FileLock(self.path):
             data = self._read()
+            if data.get("unknown") is True:
+                return False
             day = self._today()
             spent = int(data.get(day, 0) or 0)
             if spent + amount > cap:
@@ -325,6 +525,8 @@ class SpendLedger:
         """Undo a reservation for a payment the server did not take."""
         with _FileLock(self.path):
             data = self._read()
+            if data.get("unknown") is True:
+                return
             day = self._today()
             data[day] = max(0, int(data.get(day, 0) or 0) - amount)
             self._write(data)
@@ -361,17 +563,10 @@ class PaymentMemory:
         return self._now().astimezone(timezone.utc).strftime("%Y-%m-%d")
 
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        return _read_state(self.path)
 
     def _write(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        _write_state(self.path, data)
 
     def _payments(self, data: dict) -> dict:
         raw = data.get(PAYMENTS_KEY)
@@ -396,6 +591,8 @@ class PaymentMemory:
         while True:
             with _FileLock(self.path):
                 data = self._read()
+                if data.get("unknown") is True:
+                    return {"kind": "unknown"}
                 now = self._now_ts()
                 self._drop_expired(data, now)
                 rec = self._payments(data).get(key)
@@ -406,6 +603,8 @@ class PaymentMemory:
                         "id": rec.get("id"),
                         "header": rec.get("header"),
                         "amount": int(rec.get("amount") or 0),
+                        "until": int(float(rec.get("until") or 0)),
+                        "released": bool(rec.get("released")),
                     }
                 if isinstance(rec, dict):
                     self._write(data)
@@ -444,6 +643,8 @@ class PaymentMemory:
     def store_header(self, key: str, header: str) -> None:
         with _FileLock(self.path):
             data = self._read()
+            if data.get("unknown") is True:
+                return
             payments = self._payments(data)
             rec = payments.get(key)
             if not isinstance(rec, dict):
@@ -457,6 +658,8 @@ class PaymentMemory:
         """Drop an id that was never signed, and release its reservation."""
         with _FileLock(self.path):
             data = self._read()
+            if data.get("unknown") is True:
+                return
             payments = self._payments(data)
             rec = payments.pop(key, None)
             data[PAYMENTS_KEY] = payments
@@ -471,6 +674,8 @@ class PaymentMemory:
         """Return the reservation once. The stored header stays for the window."""
         with _FileLock(self.path):
             data = self._read()
+            if data.get("unknown") is True:
+                return
             payments = self._payments(data)
             rec = payments.get(key)
             if not isinstance(rec, dict) or rec.get("released"):
@@ -480,6 +685,86 @@ class PaymentMemory:
             if isinstance(day, str):
                 data[day] = max(0, int(data.get(day) or 0) - amount)
             rec["released"] = True
+            payments[key] = rec
+            data[PAYMENTS_KEY] = payments
+            self._write(data)
+
+    def claim_resign(self, key: str, old_header: str, cap: int) -> dict:
+        """Take the stored header off the record and issue one new payment id.
+
+        The cap reservation stays when it is still held. A released reservation
+        is taken again under this same lock. A second caller finds no header
+        and waits, instead of signing too.
+        """
+        with _FileLock(self.path):
+            data = self._read()
+            if data.get("unknown") is True:
+                return {"kind": "unknown"}
+            payments = self._payments(data)
+            rec = payments.get(key)
+            if not isinstance(rec, dict):
+                return {"kind": "pending"}
+            header = rec.get("header")
+            if header != old_header:
+                if header:
+                    return {
+                        "kind": "replay",
+                        "id": rec.get("id"),
+                        "header": header,
+                        "amount": int(rec.get("amount") or 0),
+                        "until": int(float(rec.get("until") or 0)),
+                        "released": bool(rec.get("released")),
+                    }
+                return {"kind": "pending"}
+            amount = int(rec.get("amount") or 0)
+            re_reserved = False
+            day = rec.get("day") if isinstance(rec.get("day"), str) else self._day()
+            if rec.get("released"):
+                spent = int(data.get(day) or 0)
+                if spent + amount > cap:
+                    return {"kind": "cap"}
+                data[day] = spent + amount
+                rec["released"] = False
+                rec["day"] = day
+                re_reserved = True
+            from x402.extensions.payment_identifier import generate_payment_id
+
+            old_id = rec.get("id")
+            payment_id = generate_payment_id()
+            rec["id"] = payment_id
+            rec.pop("header", None)
+            payments[key] = rec
+            data[PAYMENTS_KEY] = payments
+            self._write(self._trim(data, day))
+            return {
+                "kind": "sign",
+                "id": payment_id,
+                "amount": amount,
+                "old_id": old_id,
+                "old_header": old_header,
+                "re_reserved": re_reserved,
+            }
+
+    def abort_resign(self, key: str, claimed: dict) -> None:
+        """Put the previous header back when the replacement signature failed."""
+        with _FileLock(self.path):
+            data = self._read()
+            if data.get("unknown") is True:
+                return
+            payments = self._payments(data)
+            rec = payments.get(key)
+            if not isinstance(rec, dict):
+                return
+            if rec.get("header") or rec.get("id") != claimed.get("id"):
+                return
+            rec["id"] = claimed.get("old_id")
+            rec["header"] = claimed.get("old_header")
+            if claimed.get("re_reserved"):
+                day = rec.get("day")
+                amount = int(rec.get("amount") or 0)
+                if isinstance(day, str):
+                    data[day] = max(0, int(data.get(day) or 0) - amount)
+                rec["released"] = True
             payments[key] = rec
             data[PAYMENTS_KEY] = payments
             self._write(data)
@@ -591,6 +876,7 @@ class ScreenClient:
     post: Callable[..., HttpResponse] = field(default=urllib_post, repr=False)
     signer: Optional[object] = field(default=None, repr=False)
     clock: Callable[[], datetime] = field(default=_utc_now, repr=False)
+    chain: Optional[object] = field(default=None, repr=False)
 
     def __repr__(self) -> str:  # never shows anything secret
         return f"ScreenClient(url={self._url()!r})"
@@ -690,10 +976,12 @@ class ScreenClient:
             )
         if decision["kind"] == "pending":
             return self._fail("timeout", "a payment for this request is already being signed")
+        if decision["kind"] == "unknown":
+            return self._fail("chain_state", "state file is unreadable; not paying")
         if decision["kind"] == "replay":
-            return self._post_paid(
-                url, body, base_headers, decision["header"], timeout,
-                int(decision.get("amount") or amount), parse_ok, memory, key, False,
+            return self._replay(
+                url, body, base_headers, timeout, amount, parse_ok, memory, key,
+                decision, required, offer, account, cap,
             )
 
         # 2. sign once, keep the header, then send. A repeat resends it.
@@ -706,6 +994,69 @@ class ScreenClient:
         memory.store_header(key, signed)
         return self._post_paid(
             url, body, base_headers, signed, timeout, amount, parse_ok, memory, key, True,
+        )
+
+    def _replay(self, url, body, base_headers, timeout, amount, parse_ok, memory, key, decision, required, offer, account, cap):
+        """Resend a stored header, or sign one replacement when the chain allows it.
+
+        The local clock only decides whether to read the chain. A header whose
+        validBefore is still ahead is resent with no chain read. At or past
+        validBefore, a new signature is created only when the chain says the
+        authorization is unused in a block two confirmations deep, that block's
+        timestamp is at least 60 seconds past validBefore, and the pending
+        block is unused too.
+        """
+        header = decision["header"]
+        facts = _payment_facts(header)
+        if facts is None or memory._now_ts() < facts["valid_before"]:
+            return self._post_paid(
+                url, body, base_headers, header, timeout,
+                int(decision.get("amount") or amount), parse_ok, memory, key, False,
+            )
+        chain = self.chain if self.chain is not None else BaseChain()
+        try:
+            verdict = chain.evaluate(
+                facts["authorizer"], facts["nonce"], facts["valid_before"], int(decision.get("until") or 0)
+            )
+        except Exception:
+            verdict = {"action": "deny", "retry_at": facts["valid_before"] + CHAIN_MARGIN_S}
+        if not isinstance(verdict, dict) or verdict.get("action") != "resign":
+            retry_at = verdict.get("retry_at") if isinstance(verdict, dict) else None
+            try:
+                retry_at = int(retry_at)
+            except (TypeError, ValueError):
+                retry_at = facts["valid_before"] + CHAIN_MARGIN_S
+            return self._fail(
+                "chain_state",
+                "not signing again inside the window; retry at %d" % retry_at,
+            )
+        claimed = memory.claim_resign(key, header, cap)
+        kind = claimed.get("kind")
+        if kind == "cap":
+            return self._fail(
+                "daily_cap",
+                f"daily cap of {cap / 10**USDC_DECIMALS:.6f} USDC would be passed; not paying",
+            )
+        if kind == "unknown":
+            return self._fail("chain_state", "state file is unreadable; not paying")
+        if kind == "replay":
+            return self._post_paid(
+                url, body, base_headers, claimed["header"], timeout,
+                int(claimed.get("amount") or amount), parse_ok, memory, key, False,
+            )
+        if kind != "sign":
+            return self._fail("timeout", "a payment for this request is already being signed")
+        required.accepts = [offer]
+        try:
+            signed = self._sign_payment(required, account, claimed["id"])
+        except Exception as exc:
+            memory.abort_resign(key, claimed)
+            return self._fail("payment_error", f"could not sign the payment: {type(exc).__name__}")
+        memory.store_header(key, signed)
+        return self._post_paid(
+            url, body, base_headers, signed, timeout,
+            int(claimed.get("amount") or amount), parse_ok, memory, key,
+            bool(claimed.get("re_reserved")),
         )
 
     def _plain_extensions(self, required) -> dict:
