@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+* After validBefore, the client reads the Base USDC authorization on chain. It signs one replacement only when that authorization is unused in the block two behind the head, that block is at least 60 seconds past validBefore, and the pending tag is also unused. A used, unreadable, or in-margin authorization is not signed again, and the error names the retry time. This version is built and not published.
+
 ## 0.3.2
 
 * The default HTTP timeout is 95 seconds. `screen_text` returns `text_too_long` before any paid call when the text needs more windows than `max_chunks`, and it stops at the first failed window so later windows are not paid. A 200 marked `X-Json-Endpoint-Charged: no`, or a success receipt with an empty transaction and amount 0, is recorded as `paid_atomic` 0 and releases its daily-cap reservation. A malformed 200 that already settled keeps the transaction hash and does not release that reservation.
