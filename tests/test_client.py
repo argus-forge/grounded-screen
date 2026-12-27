@@ -23,9 +23,12 @@ CLEAN = "Meeting notes: ship v2 on Friday."
 
 def spend(env):
     try:
-        return json.loads(env["state"].read_text())
+        data = json.loads(env["state"].read_text())
     except FileNotFoundError:
         return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items() if isinstance(value, int)}
 
 
 def assert_no_key(env, *texts):
@@ -139,8 +142,8 @@ def test_daily_cap_refuses_past_cap(env, mock_server, monkeypatch):
     monkeypatch.setenv("GROUNDED_SCREEN_DAILY_CAP_USDC", "0.006")
     c = ScreenClient()
     assert c.screen(ATTACK).paid_atomic == 3000
-    assert c.screen(ATTACK).paid_atomic == 3000
-    r = c.screen(ATTACK)
+    assert c.screen(CLEAN).paid_atomic == 3000
+    r = c.screen(ATTACK + " extra line")
     assert not r.screened and r.reason == "daily_cap"
     assert len(mock_server.payments) == 2
     assert sum(spend(env).values()) == 6000

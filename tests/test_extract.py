@@ -19,9 +19,12 @@ SCHEMA = {
 
 def spend(env):
     try:
-        return json.loads(env["state"].read_text())
+        data = json.loads(env["state"].read_text())
     except FileNotFoundError:
         return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items() if isinstance(value, int)}
 
 
 def assert_no_key(env, *texts):
@@ -135,7 +138,7 @@ def test_daily_cap_is_shared(env, mock_server, monkeypatch):
     assert ScreenClient().screen("Meeting notes only.").paid_atomic == 3000
     mock_server.config["amount"] = "5000"
     assert ExtractClient().extract(INVOICE_TEXT, SCHEMA).paid_atomic == 5000
-    again = ExtractClient().extract(INVOICE_TEXT, SCHEMA)
+    again = ExtractClient().extract(INVOICE_TEXT + " more", SCHEMA)
     assert not again.extracted and again.reason == "daily_cap"
     assert len(mock_server.payments) == 2
     assert sum(spend(env).values()) == 8000

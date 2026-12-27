@@ -24,6 +24,7 @@ extracted set false. The client never raises to its caller.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -64,6 +65,8 @@ DAILY_CAP_ENV = "GROUNDED_SCREEN_DAILY_CAP_USDC"
 PER_CALL_ENV = "GROUNDED_SCREEN_MAX_PER_CALL_USDC"
 STATE_ENV = "GROUNDED_SCREEN_STATE_FILE"
 TIMEOUT_ENV = "GROUNDED_SCREEN_TIMEOUT"
+PAYMENTS_KEY = "payments"
+PAYMENT_WINDOW_S = 600
 PAY_TO_ENV = "GROUNDED_SCREEN_PAY_TO"
 RECEIPT_LOG_ENV = "GROUNDED_SCREEN_RECEIPT_LOG"
 
@@ -308,9 +311,12 @@ class SpendLedger:
             spent = int(data.get(day, 0) or 0)
             if spent + amount > cap:
                 return False
-            # keep only the last 7 days
-            keep = sorted(k for k in data if k != day)[-6:]
+            # keep only the last 7 days, and any payment-identifier records
+            payments = data.get(PAYMENTS_KEY)
+            keep = sorted(k for k in data if k not in (day, PAYMENTS_KEY))[-6:]
             data = {k: data[k] for k in keep}
+            if isinstance(payments, dict):
+                data[PAYMENTS_KEY] = payments
             data[day] = spent + amount
             self._write(data)
             return True
@@ -321,6 +327,161 @@ class SpendLedger:
             data = self._read()
             day = self._today()
             data[day] = max(0, int(data.get(day, 0) or 0) - amount)
+            self._write(data)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def request_key(url: str, body: bytes) -> str:
+    """sha256 of the URL plus the exact body bytes. The text is not kept."""
+    return hashlib.sha256(url.encode("utf-8") + b"\n" + body).hexdigest()
+
+
+class PaymentMemory:
+    """One signed payment header per URL-plus-body key, for ten minutes.
+
+    The state file holds the id, the header, the amount, and the expiry.
+    It does not hold the request text or the private key. The lock covers
+    the check and the write of a new id.
+    """
+
+    def __init__(self, path: Path, clock: Callable[[], datetime] = _utc_now):
+        self.path = Path(path)
+        self.clock = clock
+
+    def _now(self) -> datetime:
+        return self.clock()
+
+    def _now_ts(self) -> float:
+        return self._now().timestamp()
+
+    def _day(self) -> str:
+        return self._now().astimezone(timezone.utc).strftime("%Y-%m-%d")
+
+    def _read(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write(self, data: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def _payments(self, data: dict) -> dict:
+        raw = data.get(PAYMENTS_KEY)
+        return raw if isinstance(raw, dict) else {}
+
+    def _drop_expired(self, data: dict, now: float) -> None:
+        payments = self._payments(data)
+        kept = {}
+        for key, rec in payments.items():
+            if isinstance(rec, dict) and float(rec.get("until") or 0) > now:
+                kept[key] = rec
+        data[PAYMENTS_KEY] = kept
+
+    def obtain(self, key: str, amount: int, cap: int, wait_s: float) -> dict:
+        """Return a stored header, or reserve the cap and a new id.
+
+        kind is replay, sign, cap, or pending. pending means another process
+        is signing and did not finish inside the wait. This process does not
+        sign in that case.
+        """
+        deadline = time.monotonic() + max(0.0, wait_s)
+        while True:
+            with _FileLock(self.path):
+                data = self._read()
+                now = self._now_ts()
+                self._drop_expired(data, now)
+                rec = self._payments(data).get(key)
+                if isinstance(rec, dict) and rec.get("header"):
+                    self._write(data)
+                    return {
+                        "kind": "replay",
+                        "id": rec.get("id"),
+                        "header": rec.get("header"),
+                        "amount": int(rec.get("amount") or 0),
+                    }
+                if isinstance(rec, dict):
+                    self._write(data)
+                else:
+                    day = self._day()
+                    spent = int(data.get(day) or 0)
+                    if spent + amount > cap:
+                        self._write(data)
+                        return {"kind": "cap"}
+                    from x402.extensions.payment_identifier import generate_payment_id
+
+                    payment_id = generate_payment_id()
+                    payments = self._payments(data)
+                    payments[key] = {
+                        "id": payment_id,
+                        "until": now + PAYMENT_WINDOW_S,
+                        "amount": amount,
+                        "day": day,
+                    }
+                    data[PAYMENTS_KEY] = payments
+                    data[day] = spent + amount
+                    self._write(self._trim(data, day))
+                    return {"kind": "sign", "id": payment_id, "amount": amount}
+            if time.monotonic() >= deadline:
+                return {"kind": "pending"}
+            time.sleep(0.02)
+
+    def _trim(self, data: dict, day: str) -> dict:
+        payments = self._payments(data)
+        keep = sorted(k for k in data if k not in (day, PAYMENTS_KEY))[-6:]
+        kept = {k: data[k] for k in keep}
+        kept[day] = data.get(day, 0)
+        kept[PAYMENTS_KEY] = payments
+        return kept
+
+    def store_header(self, key: str, header: str) -> None:
+        with _FileLock(self.path):
+            data = self._read()
+            payments = self._payments(data)
+            rec = payments.get(key)
+            if not isinstance(rec, dict):
+                return
+            rec["header"] = header
+            payments[key] = rec
+            data[PAYMENTS_KEY] = payments
+            self._write(data)
+
+    def abort(self, key: str) -> None:
+        """Drop an id that was never signed, and release its reservation."""
+        with _FileLock(self.path):
+            data = self._read()
+            payments = self._payments(data)
+            rec = payments.pop(key, None)
+            data[PAYMENTS_KEY] = payments
+            if isinstance(rec, dict) and not rec.get("header"):
+                day = rec.get("day")
+                amount = int(rec.get("amount") or 0)
+                if isinstance(day, str):
+                    data[day] = max(0, int(data.get(day) or 0) - amount)
+            self._write(data)
+
+    def release(self, key: str) -> None:
+        """Return the reservation once. The stored header stays for the window."""
+        with _FileLock(self.path):
+            data = self._read()
+            payments = self._payments(data)
+            rec = payments.get(key)
+            if not isinstance(rec, dict) or rec.get("released"):
+                return
+            day = rec.get("day")
+            amount = int(rec.get("amount") or 0)
+            if isinstance(day, str):
+                data[day] = max(0, int(data.get(day) or 0) - amount)
+            rec["released"] = True
+            payments[key] = rec
+            data[PAYMENTS_KEY] = payments
             self._write(data)
 
 
@@ -429,6 +590,7 @@ class ScreenClient:
     state_file: Optional[Path] = None
     post: Callable[..., HttpResponse] = field(default=urllib_post, repr=False)
     signer: Optional[object] = field(default=None, repr=False)
+    clock: Callable[[], datetime] = field(default=_utc_now, repr=False)
 
     def __repr__(self) -> str:  # never shows anything secret
         return f"ScreenClient(url={self._url()!r})"
@@ -517,41 +679,77 @@ class ScreenClient:
             return why
         amount = int(offer.amount)
 
-        ledger = self._ledger()
+        memory = PaymentMemory(self._ledger().path, self.clock)
+        key = request_key(url, body)
         cap = daily_cap_atomic()
-        if not ledger.reserve(amount, cap):
+        decision = memory.obtain(key, amount, cap, self._timeout())
+        if decision["kind"] == "cap":
             return self._fail(
                 "daily_cap",
                 f"daily cap of {cap / 10**USDC_DECIMALS:.6f} USDC would be passed; not paying",
             )
+        if decision["kind"] == "pending":
+            return self._fail("timeout", "a payment for this request is already being signed")
+        if decision["kind"] == "replay":
+            return self._post_paid(
+                url, body, base_headers, decision["header"], timeout,
+                int(decision.get("amount") or amount), parse_ok, memory, key, False,
+            )
 
-        # 2. sign and send the paid request
+        # 2. sign once, keep the header, then send. A repeat resends it.
+        required.accepts = [offer]
         try:
-            from x402 import x402ClientSync
-            from x402.http.utils import encode_payment_signature_header
-            from x402.mechanisms.evm.exact import register_exact_evm_client
-            from x402.mechanisms.evm.signers import EthAccountSigner
-
-            required.accepts = [offer]
-            client = x402ClientSync()
-            if self.signer is not None:
-                from eth_account.signers.base import BaseAccount
-
-                evm_signer = EthAccountSigner(self.signer) if isinstance(self.signer, BaseAccount) else self.signer
-            else:
-                evm_signer = EthAccountSigner(account)
-            register_exact_evm_client(client, evm_signer, networks=BASE_NETWORK)
-            signed = encode_payment_signature_header(client.create_payment_payload(required))
+            signed = self._sign_payment(required, account, decision["id"])
         except Exception as exc:
-            ledger.release(amount)
+            memory.abort(key)
             return self._fail("payment_error", f"could not sign the payment: {type(exc).__name__}")
+        memory.store_header(key, signed)
+        return self._post_paid(
+            url, body, base_headers, signed, timeout, amount, parse_ok, memory, key, True,
+        )
 
+    def _plain_extensions(self, required) -> dict:
+        raw = getattr(required, "extensions", None) or {}
+        if hasattr(raw, "model_dump"):
+            raw = raw.model_dump(by_alias=True)
+        out = {}
+        for name, value in dict(raw).items():
+            if hasattr(value, "model_dump"):
+                out[name] = value.model_dump(by_alias=True)
+            else:
+                out[name] = value
+        return out
+
+    def _sign_payment(self, required, account, payment_id: str) -> str:
+        from x402 import x402ClientSync
+        from x402.extensions.payment_identifier import append_payment_identifier_to_extensions
+        from x402.http.utils import encode_payment_signature_header
+        from x402.mechanisms.evm.exact import register_exact_evm_client
+        from x402.mechanisms.evm.signers import EthAccountSigner
+
+        extensions = self._plain_extensions(required)
+        append_payment_identifier_to_extensions(extensions, id=payment_id)
+        client = x402ClientSync()
+        if self.signer is not None:
+            from eth_account.signers.base import BaseAccount
+
+            evm_signer = EthAccountSigner(self.signer) if isinstance(self.signer, BaseAccount) else self.signer
+        else:
+            evm_signer = EthAccountSigner(account)
+        register_exact_evm_client(client, evm_signer, networks=BASE_NETWORK)
+        if extensions:
+            payload = client.create_payment_payload(required, extensions=extensions)
+        else:
+            payload = client.create_payment_payload(required)
+        return encode_payment_signature_header(payload)
+
+    def _post_paid(self, url, body, base_headers, signed, timeout, amount, parse_ok, memory, key, reserved):
         headers = dict(base_headers)
         headers[PAYMENT_SIGNATURE_HEADER] = signed
         try:
             paid = self.post(url, body, headers, timeout)
         except TransportTimeout:
-            # The payment may still settle; keep it counted against the daily cap.
+            # The outcome is unknown. Keep the reservation and do not sign again.
             return self._fail("timeout", f"no response to the paid request within {timeout:g} s")
         except TransportError as exc:
             return self._fail("network_error", str(exc))
@@ -559,15 +757,15 @@ class ScreenClient:
         settle = self._decode_settle(paid)
         self._log_receipt(url, paid, settle, amount)
         if paid.status != 200:
-            if not (settle and settle.get("success")):
-                ledger.release(amount)
+            if reserved and not (settle and settle.get("success")):
+                memory.release(key)
             if paid.status == 402:
                 return self._fail("payment_rejected", "the service refused the payment", status_code=402)
             return self._status_failure(paid)
         keeps = _keeps_reservation(paid, settle)
         result = parse_ok(paid, paid=amount if keeps else 0, settle=settle)
-        if not keeps:
-            ledger.release(amount)
+        if reserved and not keeps:
+            memory.release(key)
             return result
         return _stamp_transaction(result, settle)
 
