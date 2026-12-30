@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6
+
+* The published /screen measurement text is the December 2026 count. No client behavior changes.
+
 ## 0.3.5
 
 * 0.3.5 fixes a missing dependency that made 0.3.4 fail. The dependency is x402[evm,extensions], same version range.

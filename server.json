@@ -20,7 +20,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "grounded-screen",
-      "version": "0.3.4",
+      "version": "0.3.6",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
