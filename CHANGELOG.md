@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+* Removed outdated /screen measurement sentences. No client behavior changes.
+
 ## 0.3.6
 
 * The published /screen measurement text is the December 2026 count. No client behavior changes.

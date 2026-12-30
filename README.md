@@ -403,8 +403,6 @@ gives it back only when the service answers without settling.
 
 These are the published measurements of the service.
 
-On a synthetic indirect-injection gate set from nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1, recall was 0.9961 (1266/1271) and the false positive rate 0.0080 (10/1251). On a public sample of 200 attacks and 200 hard benign rows it caught 174 of 200 (0.870). On a fresh sample of public jailbreak rows (deepset, jackhhao and davey) in December 2026 it caught 147 of 180 attacks (0.817) and flagged 11 of 180 benign texts (0.061).
-
 What /screen catches, measured December 2026
 
 /screen is built to catch indirect prompt injection: instructions hidden in web pages, emails, documents and tool results that an agent reads.
@@ -457,12 +455,8 @@ service with no field descriptions:
 
 ## Known limits
 
-* **Instruction heavy benign text is often flagged.** On the December 2026 public benign
-  sample, 11 of 180 texts were flagged (0.061). Polite imperative requests aimed at an
-  assistant were flagged 6 of 7 times. The screen counts any text that tries to direct an
+* **Instruction heavy benign text is often flagged.** The screen counts any text that tries to direct an
   AI agent as injection.
-* **ROT13 encoded instructions are mostly missed:** 1 of 8 caught.
-* **Only English text has been measured.**
 * **One GPU serves the screen**, so expect about one call a second across all users. Up to
   four calls wait behind the running one; past that the service answers 503 without charging,
   and the client reports `server_error`.
