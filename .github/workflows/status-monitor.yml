@@ -26,7 +26,7 @@ jobs:
           url = os.environ["STATUS_URL"]
           req = urllib.request.Request(
               url,
-              headers={"X-Argus-Probe": "1", "User-Agent": "argus-forge-status-monitor/1"},
+              headers={"X-Argus-Probe": "1", "User-Agent": "argus-forge-status-monitor-github/1"},
           )
           try:
               with urllib.request.urlopen(req, timeout=20) as resp:
