@@ -1,4 +1,4 @@
-"""stdio MCP server with tools grounded_extract and grounded_screen.
+"""stdio MCP server with the paid tools and two free preview tools.
 
 Importing this module does not import the MCP SDK. build_server() and main()
 do. The console script grounded-screen-mcp calls main(), which calls
@@ -25,7 +25,122 @@ Interfaces used, from the official MCP Python SDK (package mcp 2.3.0):
 """
 from __future__ import annotations
 
-from .client import ExtractClient, screen_text
+import json
+import os
+import urllib.error
+import urllib.request
+
+from .client import (
+    DEFAULT_EXTRACT_URL,
+    DEFAULT_TIMEOUT_S,
+    DEFAULT_URL,
+    EXTRACT_URL_ENV,
+    TIMEOUT_ENV,
+    URL_ENV,
+    USER_AGENT,
+    ExtractClient,
+    screen_text,
+)
+
+PREVIEW_IP_ENV = "GROUNDED_SCREEN_PREVIEW_IP"
+EXTRACT_PREVIEW_DESCRIPTION = (
+    "Free preview of grounded_extract. No wallet and no API key. "
+    "Send text of at most 2000 characters and a flat JSON schema with at most 8 properties. "
+    "The reply is the filled object and a grounded map. "
+    "Screen and extract previews share 30 calls per visitor per day and 300 calls per day in total. "
+    "A paid call is served first. "
+    "The paid tool is grounded_extract at 0.005 USDC."
+)
+SCREEN_PREVIEW_DESCRIPTION = (
+    "Free preview of grounded_screen. No wallet and no API key. "
+    "Send text of at most 2000 characters. "
+    "The reply is a verdict, injection or clean, and the suspicious spans. "
+    "Screen and extract previews share 30 calls per visitor per day and 300 calls per day in total. "
+    "A paid call is served first. "
+    "The paid tool is grounded_screen at 0.003 USDC."
+)
+
+
+def _paid_line(kind: str) -> str:
+    if kind == "screen":
+        return "Paid tool: grounded_screen at $0.003."
+    return "Paid tool: grounded_extract at $0.005."
+
+
+def _preview_url(kind: str) -> str:
+    if kind == "screen":
+        paid = os.environ.get(URL_ENV, "").strip() or DEFAULT_URL
+    else:
+        paid = os.environ.get(EXTRACT_URL_ENV, "").strip() or DEFAULT_EXTRACT_URL
+    return paid.rstrip("/") + "/preview"
+
+
+def _timeout() -> float:
+    raw = os.environ.get(TIMEOUT_ENV, "").strip()
+    if raw == "":
+        return DEFAULT_TIMEOUT_S
+    try:
+        return float(raw)
+    except ValueError:
+        return DEFAULT_TIMEOUT_S
+
+
+def _post_preview(kind: str, payload: dict) -> tuple[int, dict]:
+    """POST the preview route. No key is read and no payment header is sent."""
+    body = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+    address = os.environ.get(PREVIEW_IP_ENV, "").strip()
+    if address:
+        headers["cf-connecting-ip"] = address
+    request = urllib.request.Request(
+        _preview_url(kind),
+        data=body,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_timeout()) as response:
+            raw = response.read()
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        status = exc.code
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    return status, parsed
+
+
+def _preview_result(kind: str, status: int, payload: dict):
+    from mcp_types import CallToolResult, TextContent
+
+    line = _paid_line(kind)
+    if status == 200:
+        shown = json.dumps(payload, separators=(",", ":")) + "\n" + line
+        return CallToolResult(
+            content=[TextContent(type="text", text=shown)],
+            structured_content=payload,
+            is_error=False,
+        )
+    message = payload.get("error")
+    if not isinstance(message, str) or message == "":
+        message = "preview failed"
+    return CallToolResult(
+        content=[TextContent(type="text", text=message + "\n" + line)],
+        structured_content={"error": message},
+        is_error=True,
+    )
+
+
+def _preview_call(kind: str, payload: dict):
+    try:
+        status, parsed = _post_preview(kind, payload)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return _preview_result(kind, 0, {"error": "could not reach the preview"})
+    return _preview_result(kind, status, parsed)
 
 # Published wording: https://extract.sentinelintel.org/ the opening paragraph,
 # plus the schema limits on that page. Caps are the client ceilings.
@@ -79,7 +194,7 @@ def _internal(kind: str) -> dict:
 
 
 def build_server():
-    """Build an MCPServer with the two paid tools. Imports mcp here, not at module import."""
+    """Build an MCPServer. Imports mcp here, not at module import."""
     try:
         from mcp.server import MCPServer
     except ImportError as exc:  # pragma: no cover
@@ -111,6 +226,16 @@ def build_server():
             return screen_text(text, source="tool").to_dict()
         except Exception:
             return _internal("screen")
+
+    @server.tool(description=EXTRACT_PREVIEW_DESCRIPTION)
+    def extract_preview(text: str, schema: dict):
+        """Free preview of grounded_extract. No key and no payment."""
+        return _preview_call("extract", {"text": text, "schema": schema})
+
+    @server.tool(description=SCREEN_PREVIEW_DESCRIPTION)
+    def screen_preview(text: str):
+        """Free preview of grounded_screen. No key and no payment."""
+        return _preview_call("screen", {"text": text})
 
     return server
 

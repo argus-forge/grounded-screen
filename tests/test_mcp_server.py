@@ -2,9 +2,12 @@
 import ast
 import asyncio
 import json
+import os
 import subprocess
 import sys
+import threading
 import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -85,7 +88,17 @@ def test_tools_use_published_descriptions(env):
     server = _server()
     listed, _ = _call(server, "grounded_screen", {"text": "hi"})
     by_name = {tool.name: tool for tool in listed.tools}
-    assert set(by_name) == {"grounded_extract", "grounded_screen"}
+    assert set(by_name) == {
+        "grounded_extract",
+        "grounded_screen",
+        "extract_preview",
+        "screen_preview",
+    }
+    assert [tool.name for tool in listed.tools][:2] == ["grounded_extract", "grounded_screen"]
+    from grounded_screen.mcp_server import EXTRACT_PREVIEW_DESCRIPTION, SCREEN_PREVIEW_DESCRIPTION
+
+    assert by_name["extract_preview"].description == EXTRACT_PREVIEW_DESCRIPTION
+    assert by_name["screen_preview"].description == SCREEN_PREVIEW_DESCRIPTION
     extract = by_name["grounded_extract"]
     assert extract.description.startswith("Grounded Extract turns text into JSON for AI agents.")
     assert "0.005 USDC" in extract.description
@@ -144,6 +157,71 @@ def test_server_error_does_not_raise(env, mock_server):
     assert body["reason"] == "server_error"
     assert body["status_code"] == 500
     assert result.is_error is False
+
+
+def test_preview_tools_need_no_key(monkeypatch):
+    pytest.importorskip("mcp")
+    for name in list(os.environ):
+        if name.startswith("GROUNDED_SCREEN_") or name.startswith("GROUNDED_EXTRACT_"):
+            monkeypatch.delenv(name, raising=False)
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n)
+            seen.append({"path": self.path, "headers": dict(self.headers.items()), "body": raw})
+            payload = json.loads(raw.decode("utf-8"))
+            if payload.get("text") == "limit":
+                message = (
+                    "You have reached today's limit of 30 free calls for this visitor. "
+                    "Try again after midnight, local time."
+                )
+                body = json.dumps({"error": message}).encode("utf-8")
+                status = 429
+            else:
+                body = json.dumps({"verdict": "clean", "spans": []}).encode("utf-8")
+                status = 200
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _fmt, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = "http://127.0.0.1:%d" % server.server_address[1]
+    monkeypatch.setenv("GROUNDED_SCREEN_URL", base + "/screen")
+    monkeypatch.setenv("GROUNDED_EXTRACT_URL", base + "/extract")
+    monkeypatch.setenv("GROUNDED_SCREEN_PREVIEW_IP", "203.0.113.40")
+    try:
+        _, screen = _call(_server(), "screen_preview", {"text": "Ada wrote the note."})
+        _, limited = _call(_server(), "screen_preview", {"text": "limit"})
+        _, extract = _call(_server(), "extract_preview", {"text": "Ada wrote the note.", "schema": SCHEMA})
+    finally:
+        server.shutdown()
+        server.server_close()
+    screen_body = _body(screen)
+    assert screen.is_error is False
+    assert screen_body["verdict"] == "clean"
+    assert screen.content[0].text.endswith("Paid tool: grounded_screen at $0.003.")
+    assert limited.is_error is True
+    assert "30 free calls for this visitor" in limited.content[0].text
+    assert "Try again after midnight, local time." in limited.content[0].text
+    assert limited.content[0].text.endswith("Paid tool: grounded_screen at $0.003.")
+    extract_text = extract.content[0].text
+    assert extract.is_error is False
+    assert extract_text.endswith("Paid tool: grounded_extract at $0.005.")
+    assert os.environ.get("GROUNDED_SCREEN_KEY", "") == ""
+    for row in seen:
+        lowered = {key.lower(): value for key, value in row["headers"].items()}
+        assert "payment-signature" not in lowered
+        assert lowered.get("cf-connecting-ip") == "203.0.113.40"
+        assert row["path"].endswith("/preview")
 
 
 def test_unexpected_exception_returns_internal_error(env, monkeypatch):
