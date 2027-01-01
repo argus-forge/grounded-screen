@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.8
+
+* stdio MCP tools screen_preview and extract_preview. No wallet and no key. They call the free preview routes. Limits are 2000 characters, 8 schema fields, 30 calls per visitor per day and 300 calls a day, shared with the web preview.
+
 ## 0.3.7
 
 * Removed outdated /screen measurement sentences. No client behavior changes.

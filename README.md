@@ -13,6 +13,8 @@ plus the suspicious spans with character offsets the server checked against your
 The same package calls Grounded Extract at `https://extract.sentinelintel.org/extract`
 and returns the object and the grounded map the endpoint returned.
 
+Free preview tools screen_preview and extract_preview need no wallet and no key: 2000 characters, 8 fields, 30 calls per visitor per day and 300 calls a day.
+
 Encoded instructions: /screen also decodes ROT13, base64, leetspeak, homoglyphs, spaced letters and zero-width characters before screening. Every returned span is an exact slice of the text you sent.
 
 It ships:
@@ -22,7 +24,7 @@ It ships:
 * a LiteLLM guardrail that blocks, masks or flags MCP tool results,
 * LangChain tools for both paid routes, and a middleware that screens MCP tool results,
 * a FastMCP middleware that screens tool results on `on_call_tool`,
-* a stdio MCP server with tools `grounded_extract` and `grounded_screen`. Optional extra: mcp.
+* a stdio MCP server with paid tools `grounded_extract` and `grounded_screen`, and free tools `extract_preview` and `screen_preview`. Optional extra: mcp.
 
 ## Price
 

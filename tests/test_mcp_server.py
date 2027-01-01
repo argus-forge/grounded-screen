@@ -39,7 +39,7 @@ def test_base_import_does_not_import_mcp():
     code = (
         "import grounded_screen, grounded_screen.mcp_server, sys\n"
         "assert 'mcp' not in sys.modules\n"
-        "assert grounded_screen.__version__ == '0.3.7'\n"
+        "assert grounded_screen.__version__ == '0.3.8'\n"
     )
     subprocess.check_call([sys.executable, "-c", code])
 
