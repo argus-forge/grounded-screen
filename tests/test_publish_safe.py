@@ -467,25 +467,61 @@ class PublishSafeTest(unittest.TestCase):
 
     def test_wait_stops_at_ten_minutes(self):
         self.assertEqual(po.WAIT_S, 600)
+        self.assertEqual(po.NPM_WAIT_S, 900)
+        os.environ.pop("GS_WAIT_S", None)
         clock = {"now": 0.0}
         original = (po.time.monotonic, po.time.sleep)
 
         def monotonic():
             return clock["now"]
 
-        def sleep(_seconds):
-            clock["now"] = 600.0
+        def sleep_for(limit):
+            def sleep(_seconds):
+                clock["now"] = limit
+            return sleep
 
-        po.time.monotonic = monotonic
-        po.time.sleep = sleep
-        try:
+        def run(step, limit):
+            clock["now"] = 0.0
+            po.time.sleep = sleep_for(limit)
             with self.assertRaises(SystemExit):
                 with contextlib.redirect_stdout(io.StringIO()) as caught:
-                    po.wait_until(lambda: "absent", "npm", True)
+                    po.wait_until(lambda: "absent", step, True)
+            return caught.getvalue()
+
+        po.time.monotonic = monotonic
+        try:
+            npm_text = run("npm", 900.0)
+            pypi_text = run("pypi", 600.0)
         finally:
             po.time.monotonic, po.time.sleep = original
-        self.assertIn("FAILED npm waited", caught.getvalue())
-        self.assertIn("waiting npm", caught.getvalue())
+        self.assertIn("FAILED npm waited", npm_text)
+        self.assertIn("waiting npm", npm_text)
+        self.assertIn("FAILED pypi waited", pypi_text)
+
+    def test_npm_looks_for_the_tarball_file(self):
+        saved = os.environ.pop("GS_NPM_READ", None)
+        original = (po.fetch_json, po.file_sha256)
+
+        def fetch(_url):
+            return 404, {}
+
+        def present(url):
+            self.assertEqual(url, po.npm_tarball_url())
+            return "file", po.PINS["npm"][1]
+
+        def missing(_url):
+            return "absent", ""
+
+        po.fetch_json = fetch
+        po.file_sha256 = present
+        try:
+            self.assertEqual(po.npm_view(po.PINS["npm"][1]), "match")
+            po.file_sha256 = missing
+            self.assertEqual(po.npm_view(po.PINS["npm"][1]), "absent")
+        finally:
+            po.fetch_json, po.file_sha256 = original
+            if saved is not None:
+                os.environ["GS_NPM_READ"] = saved
 
     def _registry_check(self, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -515,6 +551,7 @@ class PublishSafeTest(unittest.TestCase):
                 "REGISTRY_PYPI_URL": base + "/pypi",
                 "REGISTRY_NPM_URL": base + "/npm",
                 "REGISTRY_ENTRY_URL": base + "/entry",
+                "REGISTRY_LIVE_URL": base + "/live",
             }
         )
         try:
@@ -529,7 +566,9 @@ class PublishSafeTest(unittest.TestCase):
         self.assertEqual(absent.returncode, 0, absent.stdout + absent.stderr)
         self.assertIn("option --check", absent.stdout)
         self.assertIn("changes none", absent.stdout)
-        self.assertIn("version 0.3.9", absent.stdout)
+        self.assertIn("version 0.3.10", absent.stdout)
+        self.assertIn("public description", absent.stdout)
+        self.assertIn("public websiteUrl", absent.stdout)
         self.assertIn("publisher pin 1.8.68", absent.stdout)
         self.assertIn("login github", absent.stdout)
         self.assertIn("pypi would push", absent.stdout)
@@ -698,6 +737,47 @@ raise SystemExit(0)
         rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([row["argv"][0] for row in rows], ["login", "logout"])
 
+    def test_required_key_stops_before_publish(self):
+        work = Path(tempfile.mkdtemp(prefix="gs-key-"))
+        log_path = work / "publisher.log"
+        fake = work / "fake-publisher"
+        write_exe(
+            fake,
+            """#!/usr/bin/env python3
+import json, os, sys
+log_path = os.environ.get("FAKE_LOG", "")
+argv = sys.argv[1:]
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"argv": argv}) + "\\n")
+raise SystemExit(0)
+""",
+        )
+        document = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        for package in document["packages"]:
+            for item in package["environmentVariables"]:
+                if item["name"] == "GROUNDED_SCREEN_KEY":
+                    item["isRequired"] = True
+        bad = work / "required.json"
+        bad.write_text(json.dumps(document), encoding="utf-8")
+        env = os.environ.copy()
+        for key in ("GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN", "MCP_PRIVATE_KEY"):
+            env.pop(key, None)
+        env.update({"MCP_PUBLISHER_BIN": str(fake), "FAKE_LOG": str(log_path), "REGISTRY_SERVER": str(bad)})
+        proc = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "registry_publish.sh")],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("FAILED wallet key is required", proc.stdout)
+        self.assertNotIn("REGISTRY LIVE", proc.stdout)
+        rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([row["argv"][0] for row in rows], ["login", "logout"])
+
 
 class _RegistryHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -714,6 +794,28 @@ class _RegistryHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/live":
+            body = getattr(self.server, "live_body", None) or {
+                "server": {
+                    "description": "Find hidden prompt injection in text and pull out fields as JSON. Free to try, no wallet or key.",
+                    "websiteUrl": "https://extract.sentinelintel.org",
+                    "packages": [
+                        {
+                            "registryType": "pypi",
+                            "environmentVariables": [
+                                {
+                                    "name": "GROUNDED_SCREEN_KEY",
+                                    "description": "Base wallet private key. Needed only for the two paid tools. Read at call time. Never logged.",
+                                    "isRequired": False,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            }
+            self._json(body)
+            return
         if getattr(self.server, "force_absent", False):
             self.send_response(404)
             self.send_header("Content-Length", "0")

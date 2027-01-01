@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Publish server.json for 0.3.9, then print one line.
+"""Publish server.json for 0.3.10, then print one line.
 
 --check reads the public indexes and the registry entry. It prints would
-push, already done, or would stop. It does not log in. A publish counts only
-when the public registry shows version 0.3.9 with the same canonical sha256.
-Command text is ignored. Logout always runs after login. A missing record is
-the start of a publish. A different record stops the command.
+push, already done, or would stop, and the description, site, and key from
+the public entry. It does not log in. A publish counts only when the public
+registry shows version 0.3.10 with the same canonical sha256 and the same
+three fields. Command text is ignored. Logout always runs after login. A
+missing record is the start of a publish. A different record stops the command.
 """
 from __future__ import annotations
 
@@ -21,13 +22,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_ID = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
-WEBSITE = "https://argus-forge.github.io/grounded-screen/"
+SERVER_VERSION = "0.3.10"
+PY_PIN = "0.3.9"
+NPM_PIN = "0.1.8"
 ENTRY_URL = (
+    "https://registry.modelcontextprotocol.io/v0.1/servers/"
+    "io.github.argus-forge%2Fgrounded-screen/versions/" + SERVER_VERSION
+)
+LIVE_URL = (
     "https://registry.modelcontextprotocol.io/v0.1/servers/"
     "io.github.argus-forge%2Fgrounded-screen/versions/0.3.9"
 )
-PYPI_URL = "https://pypi.org/pypi/grounded-screen/0.3.9/json"
-NPM_URL = "https://registry.npmjs.org/grounded-screen/0.1.8"
+PYPI_URL = "https://pypi.org/pypi/grounded-screen/" + PY_PIN + "/json"
+NPM_URL = "https://registry.npmjs.org/grounded-screen/" + NPM_PIN
+APPROVED = ROOT / "scripts" / "registry_approved.json"
 PIN_VERSION = "1.8.68"
 USER_AGENT = "grounded-screen-registry/1"
 TOKEN_NAMES = (
@@ -86,23 +94,89 @@ def load_server() -> dict:
     return document
 
 
+def approved_values() -> dict:
+    try:
+        document = json.loads(APPROVED.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise RegistryFail("approved file") from None
+    if not isinstance(document, dict) or not isinstance(document.get("key"), dict):
+        raise RegistryFail("approved file")
+    return document
+
+
+def key_items(document: dict) -> list[tuple[str, dict]]:
+    found = []
+    for package in document.get("packages") or []:
+        if not isinstance(package, dict):
+            continue
+        kind = str(package.get("registryType") or "")
+        for item in package.get("environmentVariables") or []:
+            if isinstance(item, dict) and item.get("name") == "GROUNDED_SCREEN_KEY":
+                found.append((kind, item))
+    return found
+
+
+def required_flag(item: dict) -> bool:
+    value = item.get("isRequired")
+    if value is None:
+        return False
+    return bool(value)
+
+
+def fields_match(document: dict, approved: dict) -> bool:
+    key = approved["key"]
+    if document.get("description") != approved.get("description"):
+        return False
+    if document.get("websiteUrl") != approved.get("websiteUrl"):
+        return False
+    rows = key_items(document)
+    if len(rows) != 2:
+        return False
+    for _kind, item in rows:
+        if required_flag(item) != bool(key.get("isRequired")):
+            return False
+        if item.get("description") != key.get("description"):
+            return False
+    return True
+
+
+def show_entry(prefix: str, server: dict) -> None:
+    print(prefix, "description", server.get("description"))
+    print(prefix, "websiteUrl", server.get("websiteUrl"))
+    rows = key_items(server)
+    if not rows:
+        print(prefix, "key", "missing")
+        return
+    for kind, item in rows:
+        flag = "true" if required_flag(item) else "false"
+        print(prefix, kind, "key", "isRequired", flag)
+        print(prefix, kind, "key", "description", item.get("description"))
+
+
 def guard(document: dict) -> None:
-    description = document.get("description")
-    if not isinstance(description, str) or "free to try" in description.lower():
-        raise RegistryFail("description is not the paid wording")
-    if document.get("websiteUrl") != WEBSITE:
-        raise RegistryFail("website changed")
+    approved = approved_values()
+    key = approved["key"]
+    if document.get("description") != approved.get("description"):
+        raise RegistryFail("description differs")
+    if document.get("websiteUrl") != approved.get("websiteUrl"):
+        raise RegistryFail("website differs")
+    rows = key_items(document)
+    if len(rows) != 2:
+        raise RegistryFail("wallet key is required")
+    for _kind, item in rows:
+        if required_flag(item) is True or item.get("isRequired") is True:
+            raise RegistryFail("wallet key is required")
+        if item.get("description") != key.get("description"):
+            raise RegistryFail("key description differs")
+        if required_flag(item) != bool(key.get("isRequired")):
+            raise RegistryFail("wallet key is required")
     pins = {}
     for package in document.get("packages") or []:
         if not isinstance(package, dict):
-            raise RegistryFail("server.json version is not 0.3.9")
+            raise RegistryFail("server.json version is not " + SERVER_VERSION)
         pins[package.get("registryType")] = package.get("version")
-        for item in package.get("environmentVariables") or []:
-            if isinstance(item, dict) and item.get("name") == "GROUNDED_SCREEN_KEY":
-                if item.get("isRequired") is not True:
-                    raise RegistryFail("wallet key is not required")
-    if document.get("version") != "0.3.9" or pins.get("pypi") != "0.3.9" or pins.get("npm") != "0.1.8":
-        raise RegistryFail("server.json version is not 0.3.9")
+    if document.get("version") != SERVER_VERSION or pins.get("pypi") != PY_PIN or pins.get("npm") != NPM_PIN:
+        raise RegistryFail("server.json version is not " + SERVER_VERSION)
 
 
 def canonical_hash(document: dict) -> str:
@@ -177,7 +251,7 @@ def pypi_index() -> str:
     if kind != "ok":
         return kind
     info = body.get("info") if isinstance(body.get("info"), dict) else {}
-    if info.get("version") != "0.3.9":
+    if info.get("version") != PY_PIN:
         return "stop"
     urls = body.get("urls")
     if not urls:
@@ -201,7 +275,7 @@ def npm_index() -> str:
     kind, body = read_body(os.environ.get("REGISTRY_NPM_URL") or NPM_URL)
     if kind != "ok":
         return kind
-    if body.get("version") != "0.1.8":
+    if body.get("version") != NPM_PIN:
         return "stop"
     return "match"
 
@@ -211,7 +285,7 @@ def entry_index(document: dict) -> str:
     if kind != "ok":
         return kind
     server = body.get("server") if isinstance(body.get("server"), dict) else body
-    if not isinstance(server, dict) or server.get("version") != "0.3.9":
+    if not isinstance(server, dict) or server.get("version") != SERVER_VERSION:
         return "stop"
     if canonical_hash(server) != canonical_hash(document):
         return "stop"
@@ -350,8 +424,11 @@ def readback(document: dict) -> None:
             except json.JSONDecodeError:
                 raise RegistryFail("readback mismatch") from None
             server = payload.get("server") if isinstance(payload, dict) and isinstance(payload.get("server"), dict) else payload
-            if not isinstance(server, dict) or server.get("version") != "0.3.9":
+            if not isinstance(server, dict):
                 raise RegistryFail("readback mismatch")
+            show_entry("registry", server)
+            if server.get("version") != SERVER_VERSION or not fields_match(server, approved_values()):
+                raise RegistryFail("readback differs")
             if canonical_hash(server) != expect:
                 raise RegistryFail("readback mismatch")
             return
@@ -398,9 +475,20 @@ def check_main() -> int:
     document = load_server()
     guard(document)
     print("option --check")
-    print("version", "0.3.9")
-    print("pypi", "0.3.9")
-    print("npm", "0.1.8")
+    print("version", SERVER_VERSION)
+    print("pypi", PY_PIN)
+    print("npm", NPM_PIN)
+    live_url = os.environ.get("REGISTRY_LIVE_URL") or LIVE_URL
+    live_kind, live_body = read_body(live_url)
+    failed_live = True
+    if live_kind == "ok":
+        nested = live_body.get("server") if isinstance(live_body.get("server"), dict) else None
+        live_server = nested if nested is not None else live_body
+        if isinstance(live_server, dict) and live_server.get("description"):
+            show_entry("public", live_server)
+            failed_live = False
+    if failed_live:
+        print("FAILED", "public", "read")
     print("server.json", "sha256", file_hash())
     print("publisher", "pin", PIN_VERSION)
     print("login", "github")
@@ -421,7 +509,7 @@ def check_main() -> int:
         print(name, word)
         if word == "would stop":
             failed = True
-    return 1 if failed else 0
+    return 1 if failed or failed_live else 0
 
 
 def main(argv: list[str] | None = None) -> int:

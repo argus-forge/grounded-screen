@@ -2,13 +2,13 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.argus-forge/grounded-screen",
   "title": "grounded-screen",
-  "description": "Pay-per-call screen and grounded JSON extract for agents, over stdio or hosted HTTP.",
+  "description": "Find hidden prompt injection in text and pull out fields as JSON. Free to try, no wallet or key.",
   "repository": {
     "url": "https://github.com/argus-forge/grounded-screen",
     "source": "github"
   },
-  "websiteUrl": "https://argus-forge.github.io/grounded-screen/",
-  "version": "0.3.9",
+  "websiteUrl": "https://extract.sentinelintel.org",
+  "version": "0.3.10",
   "remotes": [
     {
       "type": "streamable-http",
@@ -28,8 +28,8 @@
       "environmentVariables": [
         {
           "name": "GROUNDED_SCREEN_KEY",
-          "description": "Base wallet private key. Read at call time. Never logged.",
-          "isRequired": true,
+          "description": "Base wallet private key. Needed only for the two paid tools. Read at call time. Never logged.",
+          "isRequired": false,
           "isSecret": true,
           "format": "string"
         },
@@ -54,8 +54,8 @@
       "environmentVariables": [
         {
           "name": "GROUNDED_SCREEN_KEY",
-          "description": "Base wallet private key. Read at call time. Never logged.",
-          "isRequired": true,
+          "description": "Base wallet private key. Needed only for the two paid tools. Read at call time. Never logged.",
+          "isRequired": false,
           "isSecret": true,
           "format": "string"
         },

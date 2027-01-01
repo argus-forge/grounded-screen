@@ -1,0 +1,9 @@
+{
+  "description": "Find hidden prompt injection in text and pull out fields as JSON. Free to try, no wallet or key.",
+  "websiteUrl": "https://extract.sentinelintel.org",
+  "key": {
+    "name": "GROUNDED_SCREEN_KEY",
+    "description": "Base wallet private key. Needed only for the two paid tools. Read at call time. Never logged.",
+    "isRequired": false
+  }
+}

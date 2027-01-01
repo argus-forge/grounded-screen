@@ -22,6 +22,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from registry_publish import SERVER_VERSION
+
 NPM = ROOT.parent / "grounded-screen-npm"
 WAIT_S = 360
 
@@ -119,7 +122,11 @@ def versions() -> tuple[str, str]:
     for package in document.get("packages") or []:
         if isinstance(package, dict):
             pins[package.get("registryType")] = package.get("version")
-    if document.get("version") != py or pins.get("pypi") != py or pins.get("npm") != npm:
+    # The registry entry has its own version. The package pins must match the
+    # package files. Those versions do not have to be equal.
+    if pins.get("pypi") != py or pins.get("npm") != npm:
+        stop("version")
+    if document.get("version") != SERVER_VERSION:
         stop("version")
     return py, npm
 

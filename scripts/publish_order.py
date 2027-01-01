@@ -29,6 +29,7 @@ TAG = "v0.3.9"
 PY_VERSION = "0.3.9"
 NPM_VERSION = "0.1.8"
 WAIT_S = 600
+NPM_WAIT_S = 900
 NEED = (
     "0c157fe69d525d2df6dfce7d144e38dd5fd67545",
     "12ac5796ee1a9eccd9b8a7d95e6c4c561aefecff",
@@ -57,10 +58,12 @@ def fail(reason: str) -> None:
     raise SystemExit(1)
 
 
-def wait_limit() -> float:
+def wait_limit(step: str = "") -> float:
     raw = os.environ.get("GS_WAIT_S", "")
     if raw:
         return float(raw)
+    if step == "npm":
+        return float(NPM_WAIT_S)
     return float(WAIT_S)
 
 
@@ -233,7 +236,7 @@ def github_view(sha: str) -> str:
 
 
 def wait_until(read, step: str, uploaded: bool) -> None:
-    deadline = time.monotonic() + wait_limit()
+    deadline = time.monotonic() + wait_limit(step)
     while True:
         state = read()
         if state == "match":
@@ -317,16 +320,34 @@ def fetch_json(url: str) -> tuple[int, dict]:
     return status, body if isinstance(body, dict) else {}
 
 
+def npm_tarball_url() -> str:
+    return "https://registry.npmjs.org/grounded-screen/-/grounded-screen-" + NPM_VERSION + ".tgz"
+
+
 def sha256_url(url: str) -> str:
+    state, digest = file_sha256(url)
+    if state != "file":
+        raise OSError(state)
+    return digest
+
+
+def file_sha256(url: str) -> tuple[str, str]:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     digest = hashlib.sha256()
-    with urllib.request.urlopen(request, timeout=120) as response:
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return "absent", ""
+        return "error", ""
+    except (urllib.error.URLError, OSError):
+        return "error", ""
+    return "file", digest.hexdigest()
 
 
 def pypi_view(wheel_sha: str, sdist_sha: str) -> str:
@@ -381,18 +402,17 @@ def npm_view(npm_sha: str) -> str:
             return "absent"
         return "mismatch"
     status, body = fetch_json("https://registry.npmjs.org/grounded-screen/" + NPM_VERSION)
-    if status == 404:
-        return "absent"
-    if status != 200:
-        return "error"
-    dist = body.get("dist") if isinstance(body.get("dist"), dict) else {}
-    tarball = dist.get("tarball")
+    tarball = ""
+    if status == 200:
+        dist = body.get("dist") if isinstance(body.get("dist"), dict) else {}
+        tarball = str(dist.get("tarball") or "")
     if not tarball:
+        tarball = npm_tarball_url()
+    state, got = file_sha256(tarball)
+    if state == "absent":
         return "absent"
-    try:
-        got = sha256_url(str(tarball))
-    except (urllib.error.URLError, OSError):
-        return "error"
+    if state != "file":
+        return "absent"
     if got == npm_sha:
         return "match"
     return "mismatch"
