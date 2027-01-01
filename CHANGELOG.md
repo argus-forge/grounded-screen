@@ -2,7 +2,7 @@
 
 ## 0.3.8
 
-* stdio MCP tools screen_preview and extract_preview. No wallet and no key. They call the free preview routes. Limits are 2000 characters, 8 schema fields, 30 calls per visitor per day and 300 calls a day, shared with the web preview.
+* stdio MCP tools screen_preview and extract_preview. No wallet and no key. They call the free preview routes. Limits are 2000 characters, 8 fields, 30 calls per visitor per day, and a shared daily limit.
 
 ## 0.3.7
 

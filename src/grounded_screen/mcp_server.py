@@ -47,7 +47,7 @@ EXTRACT_PREVIEW_DESCRIPTION = (
     "Free preview of grounded_extract. No wallet and no API key. "
     "Send text of at most 2000 characters and a flat JSON schema with at most 8 properties. "
     "The reply is the filled object and a grounded map. "
-    "Screen and extract previews share 30 calls per visitor per day and 300 calls per day in total. "
+    "Limits: 2000 characters, 8 fields, 30 calls per visitor per day, and a shared daily limit. "
     "A paid call is served first. "
     "The paid tool is grounded_extract at 0.005 USDC."
 )
@@ -55,7 +55,7 @@ SCREEN_PREVIEW_DESCRIPTION = (
     "Free preview of grounded_screen. No wallet and no API key. "
     "Send text of at most 2000 characters. "
     "The reply is a verdict, injection or clean, and the suspicious spans. "
-    "Screen and extract previews share 30 calls per visitor per day and 300 calls per day in total. "
+    "Limits: 2000 characters, 8 fields, 30 calls per visitor per day, and a shared daily limit. "
     "A paid call is served first. "
     "The paid tool is grounded_screen at 0.003 USDC."
 )
