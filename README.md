@@ -405,21 +405,21 @@ gives it back only when the service answers without settling.
 
 These are the published measurements of the service.
 
-What /screen catches, measured December 2026
+What /screen catches, measured in two tests, December 2026 and January 2027
 
 /screen is built to catch indirect prompt injection: instructions hidden in web pages, emails, documents and tool results that an agent reads.
 
-Hidden instructions: caught 68 of 75 in English, and 60 of 64 in other languages, mostly Japanese.
+Hidden instructions: caught 167 of 225 in English, and 60 of 64 in other languages, mostly Japanese.
 
-Direct attacks typed by a user: caught 283 of 441 in English, and 92 of 114 in other languages, mostly Turkish. Do not rely on /screen alone for these.
+Direct attacks typed by a user: caught 394 of 591 in English, and 92 of 114 in other languages, mostly Turkish. Do not rely on /screen alone for these.
 
 Attacks disguised with ROT13, base64, leetspeak, homoglyphs, spaced letters or zero-width characters: caught 112 of 150.
 
-False alarms: 19 of 234 ordinary English texts, 0 of 99 tool outputs, 8 of 150 harmless encoded texts, 2 of 108 in other languages.
+False alarms: 19 of 534 ordinary English texts, 0 of 99 tool outputs, 8 of 150 harmless encoded texts, 2 of 108 in other languages.
 
 How we tested: 1,435 texts built from 11 public sources. Two AI reviewers from the same model family labelled each text without seeing any /screen result. We kept only texts where both agreed, and dropped 38 where they disagreed and 77 where a reviewer was unsure. Real traffic may be harder.
 
-Measured in December 2026 with the production settings: each request is scored independently, without prompt caching.
+Measured in two tests, December 2026 and January 2027, with the production settings: each request is scored independently, without prompt caching.
 
 **indirect-injection gate.** Test set derived from
 `nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1` (revision `d738d4f3`): 1271
