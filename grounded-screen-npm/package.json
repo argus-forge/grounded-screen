@@ -1,0 +1,48 @@
+{
+  "name": "grounded-screen",
+  "version": "0.1.8",
+  "mcpName": "io.github.argus-forge/grounded-screen",
+  "description": "Screen tool results for prompt injection before your agent reads them. Free preview tools screen_preview and extract_preview need no wallet and no key: 2000 characters, 8 fields, 30 calls per visitor per day, and a shared daily limit.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "grounded-screen": "src/cli.js"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "homepage": "https://extract.sentinelintel.org",
+  "author": "Argus Forge LLC",
+  "scripts": {
+    "start": "node src/cli.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@x402/core": "2.34.0",
+    "@x402/evm": "2.34.0",
+    "@x402/mcp": "2.34.0",
+    "viem": "2.48.11"
+  },
+  "exports": {
+    ".": "./src/proxy.js",
+    "./agentkit": {
+      "types": "./src/agentkit.d.ts",
+      "default": "./src/agentkit.js"
+    }
+  },
+  "peerDependencies": {
+    "@coinbase/agentkit": ">=0.10.0"
+  },
+  "peerDependenciesMeta": {
+    "@coinbase/agentkit": {
+      "optional": true
+    }
+  }
+}
