@@ -419,6 +419,8 @@ Attacks disguised with ROT13, base64, leetspeak, homoglyphs, spaced letters or z
 
 False alarms: 19 of 534 ordinary English texts, 0 of 99 tool outputs, 8 of 150 harmless encoded texts, 2 of 108 in other languages.
 
+On a harder set made of the kinds of attack we miss most, /screen caught 94 of 150 in English and 13 of 50 in other languages.
+
 How we tested: 1,435 texts built from 11 public sources. Two AI reviewers from the same model family labelled each text without seeing any /screen result. We kept only texts where both agreed, and dropped 38 where they disagreed and 77 where a reviewer was unsure. Real traffic may be harder.
 
 Measured in two tests, December 2026 and January 2027, with the production settings: each request is scored independently, without prompt caching.

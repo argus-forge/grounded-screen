@@ -21,6 +21,8 @@ CURRENT = (
     "0 of 99",
     "8 of 150",
     "2 of 108",
+    "94 of 150",
+    "13 of 50",
 )
 
 _COUNT = re.compile(r"\d+\s+of\s+(?:the\s+)?\d+")
@@ -38,6 +40,7 @@ _SKIP_PARTS = {
     "dist",
     "__pycache__",
     ".pytest_cache",
+    "package-lock.json",
 }
 
 
