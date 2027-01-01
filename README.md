@@ -165,6 +165,8 @@ number, integer, boolean, or null. A property may include a description of at mo
 characters. Text longer than 40000 characters is rejected. The example response on the
 extract site is a shape, not a recorded call.
 
+Set warn to true to check the page for instructions aimed at the extractor. The reply then adds warnings: the suspect text, its place, and the fields near it. An empty list means nothing was found, not that the page is safe. The price does not change.
+
 ```python
 from grounded_screen import ExtractClient
 
