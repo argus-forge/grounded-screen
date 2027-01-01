@@ -1,6 +1,7 @@
 """LangChain tools and the MCP wrap_tool_call interceptor, against the mock."""
 import ast
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,6 +52,20 @@ def test_extract_tool_pays_mock(env, mock_server):
     assert result["paid_atomic"] == 5000 and result["status_code"] == 200
     assert str(mock_server.payments[0].accepted.amount) == "5000"
     assert env["key"] not in str(result)
+
+
+def test_extract_tool_warn_is_optional(env, mock_server):
+    mock_server.config["amount"] = "5000"
+    plain = extract_tool().invoke({"text": INVOICE_TEXT, "schema": SCHEMA})
+    assert "warnings" not in plain
+    assert "warn" not in json.loads(mock_server.requests[0]["body"])
+    mock_server.requests.clear()
+    mock_server.config["paid_body"] = json.dumps(
+        {"object": dict(INVOICE_OBJECT), "grounded": dict(INVOICE_GROUNDED), "warnings": "check did not run"}
+    ).encode()
+    warned = extract_tool().invoke({"text": INVOICE_TEXT, "schema": SCHEMA, "warn": True})
+    assert warned["warnings"] == "check did not run"
+    assert json.loads(mock_server.requests[0]["body"])["warn"] is True
 
 
 def test_tools_do_not_raise_on_failure(env, mock_server, monkeypatch):

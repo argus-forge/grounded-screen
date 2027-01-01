@@ -31,6 +31,7 @@ import urllib.error
 import urllib.request
 
 from .client import (
+    CHECK_NOT_RUN,
     DEFAULT_EXTRACT_URL,
     DEFAULT_TIMEOUT_S,
     DEFAULT_URL,
@@ -42,6 +43,13 @@ from .client import (
     screen_text,
 )
 
+WARN_TEXT = (
+    "Set warn to true to check the page for instructions aimed at the extractor. "
+    "The reply then adds warnings: the suspect text, its place, and the fields near it. "
+    "An empty list means nothing was found, not that the page is safe. "
+    "The price does not change."
+)
+
 PREVIEW_IP_ENV = "GROUNDED_SCREEN_PREVIEW_IP"
 EXTRACT_PREVIEW_DESCRIPTION = (
     "Free preview of grounded_extract. No wallet and no API key. "
@@ -49,7 +57,8 @@ EXTRACT_PREVIEW_DESCRIPTION = (
     "The reply is the filled object and a grounded map. "
     "Limits: 2000 characters, 8 fields, 30 calls per visitor per day, and a shared daily limit. "
     "A paid call is served first. "
-    "The paid tool is grounded_extract at 0.005 USDC."
+    "The paid tool is grounded_extract at 0.005 USDC. "
+    + WARN_TEXT
 )
 SCREEN_PREVIEW_DESCRIPTION = (
     "Free preview of grounded_screen. No wallet and no API key. "
@@ -135,11 +144,14 @@ def _preview_result(kind: str, status: int, payload: dict):
     )
 
 
-def _preview_call(kind: str, payload: dict):
+def _preview_call(kind: str, payload: dict, *, asked: bool = False):
     try:
         status, parsed = _post_preview(kind, payload)
     except (urllib.error.URLError, TimeoutError, OSError):
         return _preview_result(kind, 0, {"error": "could not reach the preview"})
+    if asked and status == 200 and isinstance(parsed, dict) and "warnings" not in parsed:
+        parsed = dict(parsed)
+        parsed["warnings"] = CHECK_NOT_RUN
     return _preview_result(kind, status, parsed)
 
 # Published wording: https://extract.sentinelintel.org/ the opening paragraph,
@@ -154,7 +166,8 @@ EXTRACT_DESCRIPTION = (
     "A property may include a description of at most 300 characters. Text longer than "
     "40000 characters is rejected. The client refuses to pay more than 0.005 USDC for "
     "one call. Screen and extract share a daily cap, default 0.50 USDC. A network "
-    "error, a timeout, a 5xx, or a cap hit returns extracted false and does not raise."
+    "error, a timeout, a 5xx, or a cap hit returns extracted false and does not raise. "
+    + WARN_TEXT
 )
 
 # Screen wording is the package's published description, plus the same caps.
@@ -210,10 +223,10 @@ def build_server():
     )
 
     @server.tool(description=EXTRACT_DESCRIPTION)
-    def grounded_extract(text: str, schema: dict) -> dict:
+    def grounded_extract(text: str, schema: dict, warn: bool = False) -> dict:
         """Extract a flat JSON object from text. One paid /extract call. Never raises."""
         try:
-            return ExtractClient().extract(text, schema).to_dict()
+            return ExtractClient().extract(text, schema, warn=warn).to_dict()
         except Exception:
             failure = _internal("extract")
             failure["error"] = "internal error: Exception"
@@ -228,9 +241,12 @@ def build_server():
             return _internal("screen")
 
     @server.tool(description=EXTRACT_PREVIEW_DESCRIPTION)
-    def extract_preview(text: str, schema: dict):
+    def extract_preview(text: str, schema: dict, warn: bool = False):
         """Free preview of grounded_extract. No key and no payment."""
-        return _preview_call("extract", {"text": text, "schema": schema})
+        payload = {"text": text, "schema": schema}
+        if warn is True:
+            payload["warn"] = True
+        return _preview_call("extract", payload, asked=warn is True)
 
     @server.tool(description=SCREEN_PREVIEW_DESCRIPTION)
     def screen_preview(text: str):

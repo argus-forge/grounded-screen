@@ -241,6 +241,61 @@ def test_internal_error_never_raises(env):
     assert not r.extracted and r.reason == "internal_error"
 
 
+def _sent(mock_server):
+    return json.loads(mock_server.requests[0]["body"])
+
+
+def test_warn_left_out_keeps_the_old_reply(env, mock_server):
+    mock_server.config["amount"] = "5000"
+    omitted = ExtractClient().extract(INVOICE_TEXT, SCHEMA)
+    assert "warn" not in _sent(mock_server)
+    assert "warnings" not in omitted.to_dict()
+    mock_server.requests.clear()
+    off = ExtractClient().extract(INVOICE_TEXT, SCHEMA, warn=False)
+    assert "warn" not in _sent(mock_server)
+    assert "warnings" not in off.to_dict()
+    assert set(off.to_dict()) == set(omitted.to_dict())
+
+
+def test_warn_passes_the_service_warnings_through(env, mock_server):
+    mock_server.config["amount"] = "5000"
+    found = [{"text": "noted", "start": 1, "end": 2, "fields": ["vendor"]}]
+    mock_server.config["paid_body"] = json.dumps(
+        {"object": dict(INVOICE_OBJECT), "grounded": dict(INVOICE_GROUNDED), "warnings": found}
+    ).encode()
+    result = ExtractClient().extract(INVOICE_TEXT, SCHEMA, warn=True)
+    assert _sent(mock_server)["warn"] is True
+    assert result.to_dict()["warnings"] == found
+    assert result.to_dict()["warnings"] is not found
+    mock_server.requests.clear()
+    mock_server.config["paid_body"] = json.dumps(
+        {"object": dict(INVOICE_OBJECT), "grounded": dict(INVOICE_GROUNDED), "warnings": []}
+    ).encode()
+    empty = ExtractClient().extract(INVOICE_TEXT, SCHEMA, warn=True)
+    assert empty.to_dict()["warnings"] == []
+    mock_server.requests.clear()
+    mock_server.config["paid_body"] = json.dumps(
+        {
+            "object": dict(INVOICE_OBJECT),
+            "grounded": dict(INVOICE_GROUNDED),
+            "warnings": "check did not run",
+        }
+    ).encode()
+    phrase = ExtractClient().extract(INVOICE_TEXT, SCHEMA, warn=True)
+    assert phrase.to_dict()["warnings"] == "check did not run"
+    assert phrase.to_dict()["warnings"] != []
+
+
+def test_warn_missing_field_is_not_an_empty_list(env, mock_server):
+    mock_server.config["amount"] = "5000"
+    mock_server.config["paid_body"] = json.dumps(
+        {"object": dict(INVOICE_OBJECT), "grounded": dict(INVOICE_GROUNDED)}
+    ).encode()
+    result = ExtractClient().extract(INVOICE_TEXT, SCHEMA, warn=True)
+    assert result.to_dict()["warnings"] == "check did not run"
+    assert result.object == INVOICE_OBJECT
+
+
 def test_receipt_log_has_no_object_or_text(env, mock_server, monkeypatch, tmp_path):
     mock_server.config["amount"] = "5000"
     log_path = tmp_path / "receipts.jsonl"

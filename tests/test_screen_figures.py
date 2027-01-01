@@ -12,12 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # The only /screen accuracy figures the public copy may state.
 CURRENT = (
-    "68 of 75",
+    "167 of 225",
     "60 of 64",
-    "283 of 441",
+    "394 of 591",
     "92 of 114",
     "112 of 150",
-    "19 of 234",
+    "19 of 534",
     "0 of 99",
     "8 of 150",
     "2 of 108",

@@ -39,7 +39,7 @@ def test_base_import_does_not_import_mcp():
     code = (
         "import grounded_screen, grounded_screen.mcp_server, sys\n"
         "assert 'mcp' not in sys.modules\n"
-        "assert grounded_screen.__version__ == '0.3.8'\n"
+        "assert grounded_screen.__version__ == '0.3.9'\n"
     )
     subprocess.check_call([sys.executable, "-c", code])
 
@@ -103,8 +103,14 @@ def test_tools_use_published_descriptions(env):
     assert extract.description.startswith("Grounded Extract turns text into JSON for AI agents.")
     assert "0.005 USDC" in extract.description
     assert "40000" in extract.description
+    assert "Set warn to true to check the page for instructions aimed at the extractor." in extract.description
     props = extract.input_schema["properties"]
     assert "text" in props and "schema" in props
+    assert "warn" in props
+    assert "warn" not in extract.input_schema.get("required", [])
+    preview = by_name["extract_preview"]
+    assert "Set warn to true to check the page for instructions aimed at the extractor." in preview.description
+    assert "warn" in preview.input_schema["properties"]
     screen = by_name["grounded_screen"]
     assert screen.description.startswith("Screen tool results for prompt injection")
     assert "0.003 USDC" in screen.description
@@ -222,13 +228,71 @@ def test_preview_tools_need_no_key(monkeypatch):
         assert "payment-signature" not in lowered
         assert lowered.get("cf-connecting-ip") == "203.0.113.40"
         assert row["path"].endswith("/preview")
+        sent = json.loads(row["body"])
+        assert "warn" not in sent
+
+
+def test_extract_preview_warn_passes_through(monkeypatch):
+    pytest.importorskip("mcp")
+    for name in list(os.environ):
+        if name.startswith("GROUNDED_SCREEN_") or name.startswith("GROUNDED_EXTRACT_"):
+            monkeypatch.delenv(name, raising=False)
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n)
+            payload = json.loads(raw.decode("utf-8"))
+            seen.append(payload)
+            body = {"object": {"name": "Ada"}, "grounded": {"name": True}}
+            if payload.get("text") == "listed":
+                body["warnings"] = [{"text": "noted", "start": 0, "end": 5, "fields": []}]
+            elif payload.get("text") == "phrase":
+                body["warnings"] = "check did not run"
+            elif payload.get("text") == "empty":
+                body["warnings"] = []
+            raw_body = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw_body)))
+            self.end_headers()
+            self.wfile.write(raw_body)
+
+        def log_message(self, _fmt, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = "http://127.0.0.1:%d" % server.server_address[1]
+    monkeypatch.setenv("GROUNDED_EXTRACT_URL", base + "/extract")
+    try:
+        _, plain = _call(_server(), "extract_preview", {"text": "Ada wrote the note.", "schema": SCHEMA})
+        _, missing = _call(_server(), "extract_preview", {"text": "Ada wrote the note.", "schema": SCHEMA, "warn": True})
+        _, listed = _call(_server(), "extract_preview", {"text": "listed", "schema": SCHEMA, "warn": True})
+        _, phrase = _call(_server(), "extract_preview", {"text": "phrase", "schema": SCHEMA, "warn": True})
+        _, empty = _call(_server(), "extract_preview", {"text": "empty", "schema": SCHEMA, "warn": True})
+        _, off = _call(_server(), "extract_preview", {"text": "Ada wrote the note.", "schema": SCHEMA, "warn": False})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "warnings" not in _body(plain)
+    assert _body(missing)["warnings"] == "check did not run"
+    assert _body(listed)["warnings"] == [{"text": "noted", "start": 0, "end": 5, "fields": []}]
+    assert _body(phrase)["warnings"] == "check did not run"
+    assert _body(empty)["warnings"] == []
+    assert "warnings" not in _body(off)
+    assert seen[0].get("warn") is None
+    assert seen[1]["warn"] is True
+    assert "warn" not in seen[5]
 
 
 def test_unexpected_exception_returns_internal_error(env, monkeypatch):
     pytest.importorskip("mcp")
 
     class Boom:
-        def extract(self, text, schema):
+        def extract(self, text, schema, warn=False):
             raise RuntimeError("boom")
 
     monkeypatch.setattr("grounded_screen.mcp_server.ExtractClient", lambda: Boom())

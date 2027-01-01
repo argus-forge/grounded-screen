@@ -41,6 +41,10 @@ from . import __version__
 
 log = logging.getLogger("grounded_screen")
 
+# The service uses these words when warn was asked and the check did not run.
+CHECK_NOT_RUN = "check did not run"
+_OMIT_WARNINGS = object()
+
 DEFAULT_URL = "https://extract.sentinelintel.org/screen"
 BASE_NETWORK = "eip155:8453"
 BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
@@ -172,13 +176,14 @@ class ExtractResult:
     transaction: Optional[str] = None
     settled: Optional[bool] = None
     latency_s: Optional[float] = None
+    warnings: object = _OMIT_WARNINGS
 
     @property
     def object(self) -> Optional[dict]:
         return self.object_
 
     def to_dict(self) -> dict:
-        return {
+        body = {
             "extracted": self.extracted,
             "object": None if self.object_ is None else dict(self.object_),
             "grounded": None if self.grounded is None else dict(self.grounded),
@@ -190,6 +195,9 @@ class ExtractResult:
             "settled": self.settled,
             "latency_s": self.latency_s,
         }
+        if self.warnings is not _OMIT_WARNINGS:
+            body["warnings"] = list(self.warnings) if isinstance(self.warnings, list) else self.warnings
+        return body
 
 
 def unextracted(reason: str, error: str, **extra) -> ExtractResult:
@@ -1260,6 +1268,18 @@ class ScreenClient:
         )
 
 
+def _passed_warnings(data: dict, asked: bool):
+    """Pass the service warnings through. A missing field is not an empty list."""
+    if not asked:
+        return _OMIT_WARNINGS
+    if "warnings" not in data:
+        return CHECK_NOT_RUN
+    value = data["warnings"]
+    if isinstance(value, list):
+        return list(value)
+    return value
+
+
 class ExtractClient(ScreenClient):
     """Calls POST /extract and pays with x402.
 
@@ -1283,11 +1303,17 @@ class ExtractClient(ScreenClient):
     def screen(self, text: str, source: Optional[str] = None) -> ScreenResult:
         return unscreened("internal_error", "ExtractClient screens nothing; call extract()")
 
-    def extract(self, text: str, schema: object) -> ExtractResult:
-        """Extract one text against a flat JSON schema. Never raises."""
+    def extract(self, text: str, schema: object, warn: bool = False) -> ExtractResult:
+        """Extract one text against a flat JSON schema. Never raises.
+
+        Set warn to true to check the page for instructions aimed at the extractor.
+        The reply then adds warnings: the suspect text, its place, and the fields
+        near it. An empty list means nothing was found, not that the page is safe.
+        The price does not change.
+        """
         t0 = time.monotonic()
         try:
-            result = self._extract(text, schema)
+            result = self._extract(text, schema, warn is True)
         except Exception as exc:
             log.warning("grounded-screen internal error: %s", type(exc).__name__)
             result = unextracted("internal_error", f"internal error: {type(exc).__name__}")
@@ -1295,17 +1321,24 @@ class ExtractClient(ScreenClient):
             object.__setattr__(result, "latency_s", round(time.monotonic() - t0, 3))
         return result
 
-    def _extract(self, text: str, schema: object) -> ExtractResult:
+    def _extract(self, text: str, schema: object, asked: bool = False) -> ExtractResult:
         if not isinstance(text, str) or not text.strip():
             return unextracted("empty_text", "text is empty")
         if len(text) > MAX_EXTRACT_TEXT:
             return unextracted("text_too_long", f"text is over {MAX_EXTRACT_TEXT} characters")
         if not isinstance(schema, dict):
             return unextracted("bad_schema", "schema must be a JSON object")
-        body = json.dumps({"text": text, "schema": schema}).encode("utf-8")
-        return self._paid(body, self._parse_extract)
+        payload = {"text": text, "schema": schema}
+        if asked:
+            payload["warn"] = True
+        body = json.dumps(payload).encode("utf-8")
 
-    def _parse_extract(self, resp: HttpResponse, paid: int, settle: Optional[dict] = None) -> ExtractResult:
+        def parse(resp: HttpResponse, paid: int, settle: Optional[dict] = None) -> ExtractResult:
+            return self._parse_extract(resp, paid, settle, asked=asked)
+
+        return self._paid(body, parse)
+
+    def _parse_extract(self, resp: HttpResponse, paid: int, settle: Optional[dict] = None, *, asked: bool = False) -> ExtractResult:
         try:
             data = json.loads(resp.body)
         except ValueError:
@@ -1338,6 +1371,7 @@ class ExtractClient(ScreenClient):
             paid_atomic=paid,
             transaction=(settle or {}).get("transaction"),
             settled=(settle or {}).get("success") if settle else None,
+            warnings=_passed_warnings(data, asked),
         )
 
 

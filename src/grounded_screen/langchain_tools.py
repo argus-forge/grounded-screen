@@ -86,15 +86,28 @@ def extract_tool():
             alias="schema",
             description="Flat JSON schema. The extract endpoint names this field schema.",
         )
+        warn: bool = Field(
+            default=False,
+            description=(
+                "Set warn to true to check the page for instructions aimed at the extractor. "
+                "The reply then adds warnings: the suspect text, its place, and the fields near it. "
+                "An empty list means nothing was found, not that the page is safe. "
+                "The price does not change."
+            ),
+        )
 
     @tool(args_schema=ExtractInput)
-    def grounded_extract(text: str, json_schema: dict) -> dict:
+    def grounded_extract(text: str, json_schema: dict, warn: bool = False) -> dict:
         """Extract a flat JSON object from text. Costs 0.005 USDC per call.
 
         Returns the object and the grounded map as the endpoint returned them.
         extracted is false when there is no object. This never raises.
+        Set warn to true to check the page for instructions aimed at the extractor.
+        The reply then adds warnings: the suspect text, its place, and the fields near it.
+        An empty list means nothing was found, not that the page is safe.
+        The price does not change.
         """
-        return ExtractClient().extract(text, json_schema).to_dict()
+        return ExtractClient().extract(text, json_schema, warn=warn).to_dict()
 
     return grounded_extract
 
