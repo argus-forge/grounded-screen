@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Publish server.json for 0.3.9, then print one line.
 
---check prints the file hash and the pinned publisher. It does not log in.
-A publish counts only when the public registry shows version 0.3.9 with the
-same canonical sha256. Command text is ignored. Logout always runs after login.
+--check reads the public indexes and the registry entry. It prints would
+push, already done, or would stop. It does not log in. A publish counts only
+when the public registry shows version 0.3.9 with the same canonical sha256.
+Command text is ignored. Logout always runs after login. A missing record is
+the start of a publish. A different record stops the command.
 """
 from __future__ import annotations
 
@@ -152,19 +154,34 @@ def check_schema(document: dict) -> None:
         raise RegistryFail("schema does not match")
 
 
-def check_pypi() -> None:
-    url = os.environ.get("REGISTRY_PYPI_URL") or PYPI_URL
+def read_body(url: str) -> tuple[str, dict]:
     try:
         status, _headers, raw = fetch(url)
+    except urllib.error.URLError:
+        return "error", {}
+    if status == 404:
+        return "absent", {}
+    if status != 200:
+        return "error", {}
+    try:
         body = json.loads(raw.decode("utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError, UnicodeError):
-        raise RegistryFail("pypi is not live") from None
-    version = body.get("info", {}).get("version") if isinstance(body, dict) else None
-    if status != 200 or version != "0.3.9":
-        raise RegistryFail("pypi is not live")
-    urls = body.get("urls") if isinstance(body, dict) else None
+    except (UnicodeError, json.JSONDecodeError):
+        return "error", {}
+    if not isinstance(body, dict):
+        return "error", {}
+    return "ok", body
+
+
+def pypi_index() -> str:
+    kind, body = read_body(os.environ.get("REGISTRY_PYPI_URL") or PYPI_URL)
+    if kind != "ok":
+        return kind
+    info = body.get("info") if isinstance(body.get("info"), dict) else {}
+    if info.get("version") != "0.3.9":
+        return "stop"
+    urls = body.get("urls")
     if not urls:
-        return
+        return "match"
     found = {}
     for item in urls:
         if isinstance(item, dict):
@@ -173,20 +190,64 @@ def check_pypi() -> None:
 
     wheel_name, wheel_sha = PINS["wheel"]
     sdist_name, sdist_sha = PINS["sdist"]
-    if found.get(wheel_name) != wheel_sha or found.get(sdist_name) != sdist_sha:
+    if wheel_name not in found and sdist_name not in found:
+        return "absent"
+    if found.get(wheel_name) == wheel_sha and found.get(sdist_name) == sdist_sha:
+        return "match"
+    return "stop"
+
+
+def npm_index() -> str:
+    kind, body = read_body(os.environ.get("REGISTRY_NPM_URL") or NPM_URL)
+    if kind != "ok":
+        return kind
+    if body.get("version") != "0.1.8":
+        return "stop"
+    return "match"
+
+
+def entry_index(document: dict) -> str:
+    kind, body = read_body(os.environ.get("REGISTRY_ENTRY_URL") or ENTRY_URL)
+    if kind != "ok":
+        return kind
+    server = body.get("server") if isinstance(body.get("server"), dict) else body
+    if not isinstance(server, dict) or server.get("version") != "0.3.9":
+        return "stop"
+    if canonical_hash(server) != canonical_hash(document):
+        return "stop"
+    return "match"
+
+
+def check_word(state: str) -> str:
+    if state == "match":
+        return "already done"
+    if state == "absent":
+        return "would push"
+    if state == "stop":
+        return "would stop"
+    return ""
+
+
+def check_pypi() -> None:
+    state = pypi_index()
+    if state == "match":
+        return
+    if state == "absent":
+        raise RegistryFail("pypi absent")
+    if state == "stop":
         raise RegistryFail("pypi hash")
+    raise RegistryFail("pypi is not live")
 
 
 def check_npm() -> None:
-    url = os.environ.get("REGISTRY_NPM_URL") or NPM_URL
-    try:
-        status, _headers, raw = fetch(url)
-        body = json.loads(raw.decode("utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError, UnicodeError):
-        raise RegistryFail("npm is not live") from None
-    version = body.get("version") if isinstance(body, dict) else None
-    if status != 200 or version != "0.1.8":
-        raise RegistryFail("npm is not live")
+    state = npm_index()
+    if state == "match":
+        return
+    if state == "absent":
+        raise RegistryFail("npm absent")
+    if state == "stop":
+        raise RegistryFail("npm hash")
+    raise RegistryFail("npm is not live")
 
 
 def parse_message(raw: bytes):
@@ -308,6 +369,14 @@ def publish_flow() -> None:
     check_pypi()
     check_npm()
     check_mcp(document)
+    state = entry_index(document)
+    if state == "match":
+        print("registry already done")
+        return
+    if state == "stop":
+        raise RegistryFail("registry stop")
+    if state != "absent":
+        raise RegistryFail("registry read")
     code = run_publisher(["publish", "--skip-existing", str(Path(os.environ.get("REGISTRY_SERVER") or (ROOT / "server.json")))])
     try:
         readback(document)
@@ -338,7 +407,21 @@ def check_main() -> int:
     print("publish", "server.json")
     print("logout")
     print("changes", "none")
-    return 0
+    failed = False
+    for name, state in (
+        ("pypi", pypi_index()),
+        ("npm", npm_index()),
+        ("registry", entry_index(document)),
+    ):
+        word = check_word(state)
+        if not word:
+            print("FAILED", name, "read")
+            failed = True
+            continue
+        print(name, word)
+        if word == "would stop":
+            failed = True
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:

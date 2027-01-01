@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Publish the tested GitHub commit, the PyPI files, and the npm tarball.
 
---check prints the commit, the tag, and each sha256. It does not push,
+--check reads the public GitHub refs, the PyPI files, and the npm tarball.
+It prints would push, already done, or would stop. It does not push,
 upload, or pack. A step is already done only when the public record shows
 that exact version and the same hash. Text from a command is never acceptance.
 
@@ -138,7 +139,13 @@ def print_plan(files: list[tuple[str, Path, str]]) -> str:
 
 def run_show(argv: list[str]) -> tuple[int, str]:
     try:
-        proc = subprocess.run(argv, text=True, capture_output=True, timeout=180)
+        proc = subprocess.run(
+            argv,
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            timeout=180,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
     text = (proc.stdout or "") + (proc.stderr or "")
@@ -172,20 +179,56 @@ def github_refs() -> tuple[str, dict[str, str]]:
 def push_github(sha: str, missing: list[str]) -> int:
     refspecs = [sha + ":" + ref for ref in missing]
     argv = command("GS_GITHUB_PUSH", ["git", "push", "origin", *refspecs], refspecs)
+    for arg in argv:
+        if arg in ("--force", "--force-with-lease", "-f") or arg.startswith("+"):
+            fail("github force")
     code, _text = run_show(argv)
     return code
 
 
-def github_view(sha: str) -> str:
+def is_ancestor(older: str, newer: str) -> bool:
+    proc = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", older, newer],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+    )
+    return proc.returncode == 0
+
+
+def ref_choice(found: str | None, sha: str, built_on: bool) -> str:
+    if found is None:
+        return "push"
+    if found == sha:
+        return "done"
+    if built_on and is_ancestor(found, sha):
+        return "push"
+    return "stop"
+
+
+def github_plan(sha: str) -> tuple[str, dict[str, str]]:
     status, found = github_refs()
     if status != "ok":
-        return "error"
-    for ref in (MAIN_REF, TAG_REF):
-        got = found.get(ref)
-        if got not in (None, sha):
-            return "mismatch"
-    if all(found.get(ref) == sha for ref in (MAIN_REF, TAG_REF)):
+        return "error", {}
+    choices = {
+        MAIN_REF: ref_choice(found.get(MAIN_REF), sha, True),
+        TAG_REF: ref_choice(found.get(TAG_REF), sha, False),
+    }
+    if any(choice == "stop" for choice in choices.values()):
+        return "stop", choices
+    if all(choice == "done" for choice in choices.values()):
+        return "done", choices
+    return "push", choices
+
+
+def github_view(sha: str) -> str:
+    status, _choices = github_plan(sha)
+    if status == "done":
         return "match"
+    if status == "stop":
+        return "stop"
+    if status == "error":
+        return "error"
     return "absent"
 
 
@@ -196,6 +239,8 @@ def wait_until(read, step: str, uploaded: bool) -> None:
         if state == "match":
             print(step, "live")
             return
+        if state == "stop":
+            fail(step + " stop")
         if state == "mismatch":
             fail(step + " hash")
         if state == "error":
@@ -209,20 +254,51 @@ def wait_until(read, step: str, uploaded: bool) -> None:
 
 
 def ensure_github(sha: str) -> None:
-    status, found = github_refs()
-    if status != "ok":
+    status, choices = github_plan(sha)
+    if status == "error":
         fail("github read")
-    for ref in (MAIN_REF, TAG_REF):
-        if found.get(ref) not in (None, sha):
-            fail("github hash")
-    missing = [ref for ref in (MAIN_REF, TAG_REF) if found.get(ref) != sha]
-    if not missing:
-        print("github already")
+    if status == "stop":
+        print("github would stop")
+        fail("github stop")
+    if status == "done":
+        print("github already done")
         return
+    missing = [ref for ref in (MAIN_REF, TAG_REF) if choices.get(ref) == "push"]
     code = push_github(sha, missing)
     if code != 0 and github_view(sha) != "match":
         fail("github push")
     wait_until(lambda: github_view(sha), "github", True)
+
+
+def public_word(state: str) -> str:
+    if state in ("done", "match"):
+        return "already done"
+    if state in ("push", "absent"):
+        return "would push"
+    if state in ("stop", "mismatch"):
+        return "would stop"
+    return ""
+
+
+def report_checks(sha: str, digests: dict[str, str]) -> int:
+    print("option --check")
+    states = (
+        ("github", github_plan(sha)[0]),
+        ("pypi", pypi_view(digests["wheel"], digests["sdist"])),
+        ("npm", npm_view(digests["npm"])),
+    )
+    failed = False
+    for name, state in states:
+        word = public_word(state)
+        if not word:
+            print("FAILED", name, "read")
+            failed = True
+            continue
+        print(name, word)
+        if word == "would stop":
+            failed = True
+    print("changes none")
+    return 1 if failed else 0
 
 
 def fetch_json(url: str) -> tuple[int, dict]:
@@ -369,12 +445,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     files = load_files(Path(args.wheel), Path(args.sdist), Path(args.npm))
     sha = print_plan(files)
-    if args.check:
-        print("option --check")
-        print("changes none")
-        return 0
-    by_kind = {kind: path for kind, path, _digest in files}
     digests = {kind: digest for kind, _path, digest in files}
+    if args.check:
+        return report_checks(sha, digests)
+    by_kind = {kind: path for kind, path, _digest in files}
     ensure_github(sha)
     ensure_uploaded(
         "pypi",
