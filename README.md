@@ -518,3 +518,5 @@ guardrail = grounded_screen_tool_output_guardrail(mode="trip")  # or mode="redac
 ```
 
 Runnable example: `examples/openai_agents_example.py` (`--dry-run` uses an in-memory mock).
+
+n8n invoice check before anyone pays: [examples/n8n](examples/n8n/README.md).

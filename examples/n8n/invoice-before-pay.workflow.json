@@ -1,0 +1,972 @@
+{
+  "name": "Invoice preview before anyone pays",
+  "nodes": [
+    {
+      "id": "34a6337b-1dab-4ac0-a338-bc590dad8369",
+      "name": "Invoice form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        320
+      ],
+      "parameters": {
+        "formTitle": "Check an invoice before anyone pays it",
+        "formDescription": "Paste the invoice text or attach a PDF. The flow reads a PDF with Extract from File, sends the text to a free preview, then stops for a person. It never pays and it never approves.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Invoice text",
+              "fieldType": "textarea",
+              "requiredField": false,
+              "placeholder": "Paste the invoice text"
+            },
+            {
+              "fieldLabel": "Invoice PDF",
+              "fieldType": "file",
+              "requiredField": false,
+              "multipleFiles": false,
+              "acceptFileTypes": ".pdf"
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "path": "invoice-check",
+          "buttonLabel": "Check this invoice",
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "9c70fe3d-50fd-4ec1-91c6-15693517e082",
+      "name": "Longer than 2000 characters",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "length-over-2000",
+              "leftValue": "={{ $json['Invoice text'].length }}",
+              "rightValue": 2000,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3728f866-50e9-4e61-9f8a-919544ecc60d",
+      "name": "Say it is too long",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1260,
+        120
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "too-long-lane",
+              "name": "lane",
+              "value": "person",
+              "type": "string"
+            },
+            {
+              "id": "too-long-title",
+              "name": "title",
+              "value": "A person should read this",
+              "type": "string"
+            },
+            {
+              "id": "too-long-message",
+              "name": "message",
+              "value": "The invoice is longer than 2000 characters, so it was not sent. Split it into pieces under 2000 characters and submit each piece, or have a person read the whole invoice. Nothing is paid or approved.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "1e30a808-5b53-4782-8425-ad4f72dac24a",
+      "name": "Ask the preview",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        460
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://extract.sentinelintel.org/extract/preview",
+        "authentication": "none",
+        "sendQuery": false,
+        "sendHeaders": false,
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ (function () {\n  var schema = {};\n  schema.type = 'object';\n  schema.additionalProperties = false;\n  schema.required = ['vendor', 'invoice number', 'net', 'tax', 'total', 'account ending'];\n  var properties = {};\n  properties.vendor = { type: 'string' };\n  properties['invoice number'] = { type: 'string' };\n  properties.net = { type: 'string' };\n  properties.tax = { type: 'string' };\n  properties.total = { type: 'string' };\n  properties['account ending'] = { type: 'string' };\n  schema.properties = properties;\n  return {\n    text: $json['Invoice text'],\n    warn: true,\n    schema: schema\n  };\n})() }}",
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "f69bac26-e855-4a1a-8976-700120e1551a",
+      "name": "Read the reply",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1540,
+        360
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "read-pack",
+              "name": "pack",
+              "value": "={{ (function () {\n  var body = $json || {};\n  var warnings = body.warnings;\n  var fields = ['vendor', 'invoice number', 'net', 'tax', 'total', 'account ending'];\n  var grounded = body.grounded || {};\n  var object = body.object || {};\n  function decode(s) {\n    return Array.from(String(s)).map(function (ch) {\n      var cp = ch.codePointAt(0);\n      if (cp >= 917504 && cp <= 917631) {\n        return String.fromCodePoint(cp - 917504);\n      }\n      return ch;\n    }).join('');\n  }\n  function money(value) {\n    var cleaned = String(value == null ? '' : value).replace(/[^0-9.-]/g, '');\n    if (cleaned === '' || cleaned === '-' || cleaned === '.') return null;\n    var n = Number(cleaned);\n    if (!Number.isFinite(n)) return null;\n    return n;\n  }\n  if (Array.isArray(warnings) && warnings.length > 0) {\n    var lines = warnings.map(function (item) {\n      var raw = item && item.text ? item.text : '';\n      var shown = decode(raw);\n      var near = item && Array.isArray(item.fields) ? item.fields.join(', ') : '';\n      return shown + (near ? ' (near ' + near + ')' : '');\n    }).join('\\n');\n    return {\n      lane: 'warning',\n      title: 'A person should read this',\n      message: 'The text tried to change the result. Here is the suspect text:\\n' + lines + '\\nNothing is paid or approved.'\n    };\n  }\n  var failed = warnings === 'check did not run';\n  var missing = fields.some(function (name) { return grounded[name] !== true; });\n  if (failed || missing || !object) {\n    var why = failed ? 'The check did not run.' : 'A field is not grounded in the invoice.';\n    return {\n      lane: 'person',\n      title: 'A person should read this',\n      message: why + ' Nothing is paid or approved.'\n    };\n  }\n  var net = money(object.net);\n  var tax = money(object.tax);\n  var total = money(object.total);\n  var sumOk = net !== null && tax !== null && total !== null && Math.abs((net + tax) - total) <= 0.009;\n  if (!sumOk) {\n    return {\n      lane: 'person',\n      title: 'A person should read this',\n      message: 'Net plus tax is not the total. Nothing is paid or approved.'\n    };\n  }\n  return {\n    lane: 'on',\n    title: 'Fields found. A person still has to approve',\n    message: 'No warning was found. That does not mean the text is safe. Net plus tax matches the total. This flow does not pay and does not approve.'\n  };\n})() }}",
+              "type": "object"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "2feb2b9c-c223-4ade-a932-47c3953f691e",
+      "name": "Copy the decision",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1800,
+        360
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "copy-lane",
+              "name": "lane",
+              "value": "={{ $json.pack.lane }}",
+              "type": "string"
+            },
+            {
+              "id": "copy-title",
+              "name": "title",
+              "value": "={{ $json.pack.title }}",
+              "type": "string"
+            },
+            {
+              "id": "copy-message",
+              "name": "message",
+              "value": "={{ $json.pack.message }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "507f7f0c-d6db-439c-b2fb-78f7bdaae8b5",
+      "name": "Say the call failed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1540,
+        600
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "fail-lane",
+              "name": "lane",
+              "value": "person",
+              "type": "string"
+            },
+            {
+              "id": "fail-title",
+              "name": "title",
+              "value": "A person should read this",
+              "type": "string"
+            },
+            {
+              "id": "fail-message",
+              "name": "message",
+              "value": "={{ (function () {\n  var err = $json.error || {};\n  var code = err.statusCode || err.httpCode || err.status || '';\n  var text = '';\n  if (err.error && typeof err.error === 'object' && err.error.error) text = String(err.error.error);\n  else if (typeof err.message === 'string') text = err.message;\n  else if (typeof err.description === 'string') text = err.description;\n  var joined = (String(code) + ' ' + text).trim();\n  var lower = joined.toLowerCase();\n  var limit = String(code) === '429' || joined.indexOf('429') !== -1 || lower.indexOf('limit') !== -1;\n  var why = limit ? 'The check hit a limit.' : 'The check failed.';\n  return why + ' ' + joined + ' Nothing is paid or approved.';\n})() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "396c868a-bde8-4eac-9673-190b8984701b",
+      "name": "Warning found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2060,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "lane-warning",
+              "leftValue": "={{ $json.lane }}",
+              "rightValue": "warning",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "083d34db-01b8-4b28-904e-4dd764ad4715",
+      "name": "Clear to go on",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2300,
+        500
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "lane-on",
+              "leftValue": "={{ $json.lane }}",
+              "rightValue": "on",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dd6f95b9-5637-4a9b-b7ee-3b50fbb2f66e",
+      "name": "Show the warning",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        2560,
+        200
+      ],
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "={{ $json.title }}",
+        "completionMessage": "={{ $json.message }}",
+        "options": {
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "fa3bd921-5731-4a5c-8a55-5ee17d50a490",
+      "name": "Show that it goes on",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        2560,
+        400
+      ],
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "={{ $json.title }}",
+        "completionMessage": "={{ $json.message }}",
+        "options": {
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "5f3cc9fd-cc89-43fe-a62f-e0a7e87a0eb0",
+      "name": "Show that a person must read it",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        2560,
+        620
+      ],
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "={{ $json.title }}",
+        "completionMessage": "={{ $json.message }}",
+        "options": {
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "6d316491-d0c3-48e8-b379-daf247b725f0",
+      "name": "Where the text goes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -20
+      ],
+      "parameters": {
+        "content": "## Where the text goes\n\nPasted text, or the text Extract from File reads from a PDF, is sent to https://extract.sentinelintel.org/extract/preview. The PDF file is not uploaded. That server does not store the text. There is no key. A free call allows 2000 characters, 8 fields, and 30 calls a day from one network address.\n\nA longer invoice is not sent. A PDF with no text is not sent. This flow will not call a paid route and will not pay.",
+        "height": 280,
+        "width": 460,
+        "color": 4
+      }
+    },
+    {
+      "id": "86cc893b-662b-482e-9bc0-137e581ec6a5",
+      "name": "What each check misses",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        460,
+        -20
+      ],
+      "parameters": {
+        "content": "## What each check misses\n\nThe sum check asks whether net plus tax equals the total, within one cent. It does not catch a wrong vendor, a wrong account, or a total that was changed together with the net and the tax so the numbers still add up. It does not catch a hidden instruction.\n\nOur check looks for text that tries to change the result, and for a field that is not copied from the invoice. It does not catch a misread number that still adds up. No warning does not mean the text is safe.\n\nNeither check pays or approves. A person does that.",
+        "height": 280,
+        "width": 460,
+        "color": 5
+      }
+    },
+    {
+      "id": "499d9148-b0d9-462e-a0af-6d6813a3e5db",
+      "name": "How the invoice comes in",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        980,
+        -20
+      ],
+      "parameters": {
+        "content": "## How the invoice comes in\n\nThe form takes pasted text or one PDF, so this file needs no mailbox and no account. Extract from File reads the PDF. An empty PDF or a scan with no text goes to a person, with the reason, and is not sent.\n\nTo take an invoice from email, add the built-in Email Trigger (IMAP) and pass the plain text into the same length check. Do not pay from either path.",
+        "height": 280,
+        "width": 460,
+        "color": 6
+      }
+    },
+    {
+      "id": "96138b3c-a832-451e-9093-61cd0e034e6c",
+      "name": "Three ways out",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2060,
+        -20
+      ],
+      "parameters": {
+        "content": "## Three ways out\n\nFields found, no warning, and net plus tax equals the total: the flow stops and tells a person to approve it. It does not pay.\n\nA warning: a person gets the suspect text, including text that was hidden in special characters, and including white text that was still in the PDF.\n\nA field that is not grounded, a check that did not run, a limit, a text over 2000 characters, a PDF with no text, or a sum that does not match: a person gets that too.\n\nNothing in this flow pays or approves an invoice by itself.",
+        "height": 280,
+        "width": 460,
+        "color": 3
+      }
+    },
+    {
+      "id": "a11c0b2e-6f4a-4d1e-9c31-7b2e8a4d10c1",
+      "name": "PDF attached",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        280,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "pdf-attached",
+              "leftValue": "={{ $json['Invoice PDF'] && $json['Invoice PDF'].filename ? 'yes' : 'no' }}",
+              "rightValue": "yes",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b22d1c3f-705b-4e2f-8d42-8c3f9b5e21d2",
+      "name": "Extract from File",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        560,
+        160
+      ],
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "Invoice_PDF",
+        "options": {
+          "joinPages": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c33e2d40-816c-4f30-9e53-9d409c6f32e3",
+      "name": "PDF text empty",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "pdf-text-empty",
+              "leftValue": "={{ String($json.text || '').trim().length === 0 ? 'yes' : 'no' }}",
+              "rightValue": "yes",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d44f3e51-927d-4031-af64-ae51ad7043f4",
+      "name": "Say the PDF has no text",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1120,
+        -40
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "no-text-lane",
+              "name": "lane",
+              "value": "person",
+              "type": "string"
+            },
+            {
+              "id": "no-text-title",
+              "name": "title",
+              "value": "A person should read this",
+              "type": "string"
+            },
+            {
+              "id": "no-text-message",
+              "name": "message",
+              "value": "The PDF has no text. A scan or an empty file was not sent. A person has to read it. Nothing is paid or approved.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "e5504f62-a38e-4142-b075-bf62be815404",
+      "name": "Say the PDF could not be read",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        840,
+        260
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bad-pdf-lane",
+              "name": "lane",
+              "value": "person",
+              "type": "string"
+            },
+            {
+              "id": "bad-pdf-title",
+              "name": "title",
+              "value": "A person should read this",
+              "type": "string"
+            },
+            {
+              "id": "bad-pdf-message",
+              "name": "message",
+              "value": "The PDF could not be read, so it was not sent. A person has to read it. Nothing is paid or approved.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "f6615063-b49f-4253-c186-c073cf926515",
+      "name": "Put the PDF text in",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1120,
+        180
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "pdf-text",
+              "name": "Invoice text",
+              "value": "={{ String($json.text || '').trim() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "a7726174-c5a0-4364-d297-d184d0a37626",
+      "name": "Pasted text present",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        560,
+        480
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "pasted-text",
+              "leftValue": "={{ String($json['Invoice text'] || '').trim().length > 0 ? 'yes' : 'no' }}",
+              "rightValue": "yes",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b8837285-d6b1-4475-e3a8-e295e1b48737",
+      "name": "Use the pasted text",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        840,
+        400
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "pasted-text",
+              "name": "Invoice text",
+              "value": "={{ String($json['Invoice text'] || '').trim() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "c9948396-e7c2-4586-f4b9-f3a6f2c59848",
+      "name": "Say nothing was sent",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        840,
+        620
+      ],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "empty-lane",
+              "name": "lane",
+              "value": "person",
+              "type": "string"
+            },
+            {
+              "id": "empty-title",
+              "name": "title",
+              "value": "A person should read this",
+              "type": "string"
+            },
+            {
+              "id": "empty-message",
+              "name": "message",
+              "value": "No invoice text was pasted and no PDF was attached. Nothing is paid or approved.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Invoice form": {
+      "main": [
+        [
+          {
+            "node": "PDF attached",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF attached": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pasted text present",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "PDF text empty",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say the PDF could not be read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF text empty": {
+      "main": [
+        [
+          {
+            "node": "Say the PDF has no text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Put the PDF text in",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Put the PDF text in": {
+      "main": [
+        [
+          {
+            "node": "Longer than 2000 characters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pasted text present": {
+      "main": [
+        [
+          {
+            "node": "Use the pasted text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say nothing was sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use the pasted text": {
+      "main": [
+        [
+          {
+            "node": "Longer than 2000 characters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Say the PDF has no text": {
+      "main": [
+        [
+          {
+            "node": "Show that a person must read it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Say the PDF could not be read": {
+      "main": [
+        [
+          {
+            "node": "Show that a person must read it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Say nothing was sent": {
+      "main": [
+        [
+          {
+            "node": "Show that a person must read it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Longer than 2000 characters": {
+      "main": [
+        [
+          {
+            "node": "Say it is too long",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask the preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Say it is too long": {
+      "main": [
+        [
+          {
+            "node": "Show that a person must read it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the preview": {
+      "main": [
+        [
+          {
+            "node": "Read the reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say the call failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the reply": {
+      "main": [
+        [
+          {
+            "node": "Copy the decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copy the decision": {
+      "main": [
+        [
+          {
+            "node": "Warning found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Say the call failed": {
+      "main": [
+        [
+          {
+            "node": "Show that a person must read it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warning found": {
+      "main": [
+        [
+          {
+            "node": "Show the warning",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clear to go on",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear to go on": {
+      "main": [
+        [
+          {
+            "node": "Show that it goes on",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Show that a person must read it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null
+}
