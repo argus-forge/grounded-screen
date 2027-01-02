@@ -8,7 +8,7 @@ Import it in three steps.
 
 The form takes pasted text or a PDF. Extract from File reads the PDF. That text, not the file, goes to https://extract.sentinelintel.org/extract/preview with warnings on. A PDF with no text, including a scan, is not sent. A person gets the reason.
 
-Limits are 2000 characters, 8 fields, and 30 calls a day for one address. Users of a shared cloud n8n share 30 calls a day. A self-hosted n8n has its own 30. After 30 the service returns 429 and a person gets the invoice. The flow does not pay past the limit.
+Limits are 8000 characters, 8 fields, and 30 calls a day for one address. Users of a shared cloud n8n share 30 calls a day. A self-hosted n8n has its own 30. After 30 the service returns 429 and a person gets the invoice. The flow does not pay past the limit.
 
 The sum check only tests net plus tax against the total. It misses a wrong vendor, a wrong account, and numbers changed together so they still add up. A warning means the text tried to change the result. No warning does not mean the text is safe. This flow never pays and never approves.
 

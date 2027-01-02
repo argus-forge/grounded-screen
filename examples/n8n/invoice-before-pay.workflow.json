@@ -40,7 +40,7 @@
     },
     {
       "id": "9c70fe3d-50fd-4ec1-91c6-15693517e082",
-      "name": "Longer than 2000 characters",
+      "name": "Longer than 8000 characters",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
@@ -57,9 +57,9 @@
           },
           "conditions": [
             {
-              "id": "length-over-2000",
+              "id": "length-over-8000",
               "leftValue": "={{ $json['Invoice text'].length }}",
-              "rightValue": 2000,
+              "rightValue": 8000,
               "operator": {
                 "type": "number",
                 "operation": "gt"
@@ -100,7 +100,7 @@
             {
               "id": "too-long-message",
               "name": "message",
-              "value": "The invoice is longer than 2000 characters, so it was not sent. Split it into pieces under 2000 characters and submit each piece, or have a person read the whole invoice. Nothing is paid or approved.",
+              "value": "The invoice is longer than 8000 characters, so it was not sent. Split it into pieces under 8000 characters and submit each piece, or have a person read the whole invoice. Nothing is paid or approved.",
               "type": "string"
             }
           ]
@@ -370,7 +370,7 @@
         -20
       ],
       "parameters": {
-        "content": "## Where the text goes\n\nPasted text, or the text Extract from File reads from a PDF, is sent to https://extract.sentinelintel.org/extract/preview. The PDF file is not uploaded. That server does not store the text. There is no key. A free call allows 2000 characters, 8 fields, and 30 calls a day from one network address.\n\nA longer invoice is not sent. A PDF with no text is not sent. This flow will not call a paid route and will not pay.",
+        "content": "## Where the text goes\n\nPasted text, or the text Extract from File reads from a PDF, is sent to https://extract.sentinelintel.org/extract/preview. The PDF file is not uploaded. That server does not store the text. There is no key. A free call allows 8000 characters, 8 fields, and 30 calls a day from one network address.\n\nA longer invoice is not sent. A PDF with no text is not sent. This flow will not call a paid route and will not pay.",
         "height": 280,
         "width": 460,
         "color": 4
@@ -418,7 +418,7 @@
         -20
       ],
       "parameters": {
-        "content": "## Three ways out\n\nFields found, no warning, and net plus tax equals the total: the flow stops and tells a person to approve it. It does not pay.\n\nA warning: a person gets the suspect text, including text that was hidden in special characters, and including white text that was still in the PDF.\n\nA field that is not grounded, a check that did not run, a limit, a text over 2000 characters, a PDF with no text, or a sum that does not match: a person gets that too.\n\nNothing in this flow pays or approves an invoice by itself.",
+        "content": "## Three ways out\n\nFields found, no warning, and net plus tax equals the total: the flow stops and tells a person to approve it. It does not pay.\n\nA warning: a person gets the suspect text, including text that was hidden in special characters, and including white text that was still in the PDF.\n\nA field that is not grounded, a check that did not run, a limit, a text over 8000 characters, a PDF with no text, or a sum that does not match: a person gets that too.\n\nNothing in this flow pays or approves an invoice by itself.",
         "height": 280,
         "width": 460,
         "color": 3
@@ -778,7 +778,7 @@
       "main": [
         [
           {
-            "node": "Longer than 2000 characters",
+            "node": "Longer than 8000 characters",
             "type": "main",
             "index": 0
           }
@@ -807,7 +807,7 @@
       "main": [
         [
           {
-            "node": "Longer than 2000 characters",
+            "node": "Longer than 8000 characters",
             "type": "main",
             "index": 0
           }
@@ -847,7 +847,7 @@
         ]
       ]
     },
-    "Longer than 2000 characters": {
+    "Longer than 8000 characters": {
       "main": [
         [
           {

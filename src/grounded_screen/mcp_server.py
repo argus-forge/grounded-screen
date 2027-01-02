@@ -53,9 +53,9 @@ WARN_TEXT = (
 PREVIEW_IP_ENV = "GROUNDED_SCREEN_PREVIEW_IP"
 EXTRACT_PREVIEW_DESCRIPTION = (
     "Free preview of grounded_extract. No wallet and no API key. "
-    "Send text of at most 2000 characters and a flat JSON schema with at most 8 properties. "
+    "Send text of at most 8000 characters and a flat JSON schema with at most 8 properties. "
     "The reply is the filled object and a grounded map. "
-    "Limits: 2000 characters, 8 fields, 30 calls per visitor per day, and a shared daily limit. "
+    "Limits: 8000 characters, 8 fields, 30 calls per visitor per day, and a shared daily limit. "
     "A paid call is served first. "
     "The paid tool is grounded_extract at 0.005 USDC. "
     + WARN_TEXT

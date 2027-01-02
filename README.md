@@ -13,7 +13,7 @@ plus the suspicious spans with character offsets the server checked against your
 The same package calls Grounded Extract at `https://extract.sentinelintel.org/extract`
 and returns the object and the grounded map the endpoint returned.
 
-Free preview tools screen_preview and extract_preview need no wallet and no key: 2000 characters, 8 fields, 30 calls per visitor per day, and a shared daily limit.
+Free preview tools screen_preview and extract_preview need no wallet and no key. screen_preview allows 2000 characters. extract_preview allows 8000 characters and 8 fields. 30 calls per visitor per day, and a shared daily limit.
 
 Encoded instructions: /screen also decodes ROT13, base64, leetspeak, homoglyphs, spaced letters and zero-width characters before screening. Every returned span is an exact slice of the text you sent.
 
