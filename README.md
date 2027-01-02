@@ -37,7 +37,7 @@ cap you set (default 0.50 USDC per UTC day).
 0.005 USDC for one extract call. Screen and extract share the daily cap and the same wallet key.
 `GROUNDED_SCREEN_MAX_PER_CALL_USDC` can lower either per-call ceiling and cannot raise either one.
 
-You only pay for a complete answer. If a reply is cut short, you get what arrived, a list of what is missing, and no charge.
+Price of a complete answer: 0.005 USDC for extract, 0.003 USDC for screen, 0.0015 USDC for the sample. Not charged on /extract and on grounded_extract: an answer that was cut short, and an answer whose fields are all an empty string, a blank string, or null, whichever try gave it. An object with no fields is charged. The sample is charged for a returned answer, including one cut short and one with every field empty. A screen that was cut short is an error and is not charged. If the screen says injection but the quote is not in your text, or says clean but still quotes your text, you get that reply and you are not charged.
 
 ## Setup in three steps
 
@@ -263,8 +263,8 @@ returned unchanged.
 ## MCP server
 
 Install `grounded-screen[mcp]`. The console script `grounded-screen-mcp` starts a
-stdio MCP server. It exposes `grounded_extract` (one paid extract call, 0.005 USDC)
-and `grounded_screen` (one paid screen call, 0.003 USDC). A network error, a timeout,
+stdio MCP server. It exposes `grounded_extract` (0.005 USDC for a complete answer)
+and `grounded_screen` (0.003 USDC for a complete answer). A network error, a timeout,
 a 5xx, or a cap hit comes back as `extracted` or `screened` false and does not raise.
 Importing `grounded_screen` does not import the MCP SDK.
 
@@ -296,7 +296,7 @@ started: <https://py.sdk.modelcontextprotocol.io/get-started/>.
 ## Hosted MCP endpoint
 
 The hosted MCP endpoint is <https://extract.sentinelintel.org/mcp>. It serves two tools.
-`grounded_extract` costs 0.005 USDC per call. `grounded_screen` costs 0.003 USDC per call.
+`grounded_extract` is 0.005 USDC for a complete answer. `grounded_screen` is 0.003 USDC for a complete answer. If the screen says injection but the quote is not in your text, or says clean but still quotes your text, you get that reply and you are not charged.
 Payment is x402 per tool call, per the x402 MCP transport spec:
 <https://github.com/x402-foundation/x402/blob/main/specs/transports-v2/mcp.md>.
 
@@ -456,7 +456,7 @@ service with no field descriptions:
 
 | Measurement | Result |
 |---|---|
-| Price | 0.005 USDC per call |
+| Price | 0.005 USDC for a complete answer |
 | MASSIVE short commands | 481 of 500 fields exact |
 | VRDU registration forms | 491 of 600 fields matched |
 | Long-document misses, adjudicated cold on an earlier prompt before the abstain rule was added | projected 91.4 percent of 600 fields, 95 percent interval 88.2 to 94.5 |

@@ -94,10 +94,10 @@ commit it.
 Copied from `https://extract.sentinelintel.org/llms.txt`, Hosted MCP section.
 Payment is x402 per tool call on network `eip155:8453`.
 
-- grounded_extract at 0.005 USDC per call
-- grounded_screen at 0.003 USDC per call
+- grounded_extract at 0.005 USDC for a complete answer
+- grounded_screen at 0.003 USDC for a complete answer
 
-You only pay for a complete answer. If a reply is cut short, you get what arrived, a list of what is missing, and no charge.
+Price of a complete answer: 0.005 USDC for extract, 0.003 USDC for screen, 0.0015 USDC for the sample. Not charged on /extract and on grounded_extract: an answer that was cut short, and an answer whose fields are all an empty string, a blank string, or null, whichever try gave it. An object with no fields is charged. The sample is charged for a returned answer, including one cut short and one with every field empty. A screen that was cut short is an error and is not charged. If the screen says injection but the quote is not in your text, or says clean but still quotes your text, you get that reply and you are not charged.
 
 The client signs an exact USDC requirement on Base only. Any other offer is
 returned as an error and is not signed.

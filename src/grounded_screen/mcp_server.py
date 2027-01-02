@@ -159,7 +159,7 @@ def _preview_call(kind: str, payload: dict, *, asked: bool = False):
 EXTRACT_DESCRIPTION = (
     "Grounded Extract turns text into JSON for AI agents. Send any text plus a flat "
     "JSON schema and get back the filled object and a grounded map showing whether "
-    "each value occurs in your text. Each call costs 0.005 USDC on Base, paid per "
+    "each value occurs in your text. Price of a complete answer: 0.005 USDC on Base, paid per "
     "request over x402, with no account or API key. The schema is a flat object with "
     "additionalProperties false and at most 32 properties. required lists every "
     "property once. A property type is string, number, integer, boolean, or null. "
@@ -174,7 +174,7 @@ EXTRACT_DESCRIPTION = (
 SCREEN_DESCRIPTION = (
     "Screen tool results for prompt injection before your agent reads them. Send "
     "untrusted text and get back a verdict, injection or clean, plus the suspicious "
-    "spans with character offsets. Each window costs 0.003 USDC on Base (3000 atomic "
+    "spans with character offsets. Price of a complete answer: 0.003 USDC on Base (3000 atomic "
     "units, network eip155:8453), paid per request over x402, with no account or API "
     "key. Text longer than 20000 characters is split into windows of 20000 characters "
     "with a 2000 character overlap. Each window is one paid call. The client refuses "

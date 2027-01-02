@@ -59,7 +59,7 @@ def screen_tool():
 
     @tool
     def grounded_screen(text: str) -> dict:
-        """Screen untrusted text for prompt injection. Costs 0.003 USDC per call.
+        """Screen untrusted text for prompt injection. Price of a complete answer: 0.003 USDC.
 
         Returns the screen result. screened is false when there is no verdict.
         This never raises.
@@ -98,7 +98,7 @@ def extract_tool():
 
     @tool(args_schema=ExtractInput)
     def grounded_extract(text: str, json_schema: dict, warn: bool = False) -> dict:
-        """Extract a flat JSON object from text. Costs 0.005 USDC per call.
+        """Extract a flat JSON object from text. Price of a complete answer: 0.005 USDC.
 
         Returns the object and the grounded map as the endpoint returned them.
         extracted is false when there is no object. This never raises.
