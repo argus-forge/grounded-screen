@@ -97,6 +97,8 @@ Payment is x402 per tool call on network `eip155:8453`.
 - grounded_extract at 0.005 USDC per call
 - grounded_screen at 0.003 USDC per call
 
+You only pay for a complete answer. If a reply is cut short, you get what arrived, a list of what is missing, and no charge.
+
 The client signs an exact USDC requirement on Base only. Any other offer is
 returned as an error and is not signed.
 

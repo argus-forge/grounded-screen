@@ -37,6 +37,8 @@ cap you set (default 0.50 USDC per UTC day).
 0.005 USDC for one extract call. Screen and extract share the daily cap and the same wallet key.
 `GROUNDED_SCREEN_MAX_PER_CALL_USDC` can lower either per-call ceiling and cannot raise either one.
 
+You only pay for a complete answer. If a reply is cut short, you get what arrived, a list of what is missing, and no charge.
+
 ## Setup in three steps
 
 1. Install:
