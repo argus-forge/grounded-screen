@@ -10,15 +10,46 @@ import argparse
 import fcntl
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 import checks
 
 STATUS_FAILURES_STOP = 30
+MAX_RESENDS = 3
+EXTRACT_URL = "http://127.0.0.1:18430/extract"
+
+
+class NoReply(Exception):
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+def is_no_reply(name: str) -> bool:
+    folded = (name or "").lower()
+    if "status" in folded:
+        return False
+    return any(
+        part in folded
+        for part in (
+            "connect",
+            "timeout",
+            "reset",
+            "refused",
+            "disconnect",
+            "brokenpipe",
+            "incomplete",
+            "noreply",
+            "protocol",
+            "urlerror",
+        )
+    )
 
 
 def lock_paths() -> tuple[str, ...]:
@@ -112,7 +143,8 @@ class RouterHold:
                     value = func(*args)
                 except Exception as exc:
                     seconds = round(time.perf_counter() - started, 4)
-                    return seconds, None, type(exc).__name__
+                    name = getattr(exc, "kind", None) or type(exc).__name__
+                    return seconds, None, str(name)
                 seconds = round(time.perf_counter() - started, 4)
                 return seconds, value, ""
             finally:
@@ -160,34 +192,42 @@ def cmd_text(args: argparse.Namespace) -> int:
     return 0
 
 
-def require_extract_env() -> None:
-    if os.environ.get("JSON_ENDPOINT_TEST_MODE") != "1":
-        raise SystemExit("test mode is off")
-    if not os.environ.get("JSON_ENDPOINT_PAY_TO"):
-        raise SystemExit("pay target is unset")
-    if os.environ.get("JSON_ENDPOINT_COUNTER_STATE") != "-":
-        raise SystemExit("counter state is not disabled")
-    for name in (
-        "JSON_ENDPOINT_PAY_TO_FILE",
-        "JSON_ENDPOINT_SCREEN",
-        "JSON_ENDPOINT_MCP",
-        "JSON_ENDPOINT_WEATHER",
-        "JSON_ENDPOINT_PREFLIGHT",
-        "JSON_ENDPOINT_DOMAIN",
-    ):
-        os.environ.pop(name, None)
+def copy_listening(host: str = "127.0.0.1", port: int = 18430) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=2):
+            return True
+    except OSError:
+        return False
 
 
-def load_app(app_dir: str):
-    require_extract_env()
-    sys.path.insert(0, app_dir)
-    import app  # noqa: WPS433
+def post_extract(url: str, payload: bytes) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, data=payload, method="POST")
+    request.add_header("content-type", "application/json")
+    request.add_header("x-json-endpoint-test", "1")
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+    except Exception as exc:
+        reason = getattr(exc, "reason", None)
+        kind = type(reason).__name__ if reason is not None else type(exc).__name__
+        raise NoReply(kind) from exc
 
-    return app
+
+def attempt(hold: RouterHold, func, *args):
+    """Send once. A missing reply may be sent again up to 3 times."""
+    resends = 0
+    while True:
+        seconds, value, error = hold.call(func, *args)
+        if not error or not is_no_reply(error) or resends >= MAX_RESENDS:
+            return seconds, value, error, resends
+        resends += 1
+        hold.log.write(f"resend {resends} {error}\n")
+        hold.log.flush()
 
 
 def cmd_ours(args: argparse.Namespace) -> int:
-    app = load_app(args.app_dir)
     texts = {row["id"]: row for row in load_jsonl(Path(args.text))}
     out = Path(args.out)
     log_path = Path(args.log)
@@ -195,12 +235,15 @@ def cmd_ours(args: argparse.Namespace) -> int:
     schema = checks.schema()
     files = documents(Path(args.corpus))
     pending = [path for path in files if doc_id(path) not in seen]
+    url = args.url
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as log:
-        log.write(
-            f"START todo={len(pending)} already={len(seen)} "
-            f"service={app.SERVICE_VERSION} model={app.MODEL}\n"
-        )
+        if not copy_listening():
+            log.write("STOP copy not listening\n")
+            log.flush()
+            print("OURS_EXIT:2", flush=True)
+            return 2
+        log.write(f"START todo={len(pending)} already={len(seen)} url={url}\n")
         log.flush()
         hold = RouterHold(args.status, log)
         for index, path in enumerate(pending, start=1):
@@ -211,6 +254,7 @@ def cmd_ours(args: argparse.Namespace) -> int:
                     "id": identity,
                     "ok": False,
                     "error": "no text",
+                    "resends": 0,
                     "object": {},
                     "warnings": None,
                 }
@@ -218,90 +262,63 @@ def cmd_ours(args: argparse.Namespace) -> int:
                 log.write(f"{index}/{len(pending)} {identity} no-text\n")
                 log.flush()
                 continue
-            text = row["text"]
-            if len(text) > app.MAX_TEXT:
+            payload = json.dumps(
+                {"text": row["text"], "schema": schema, "warn": True},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            seconds, reply, error, resends = attempt(hold, post_extract, url, payload)
+            if error or reply is None:
                 record = {
                     "id": identity,
                     "ok": False,
-                    "error": "over 40000",
-                    "chars": len(text),
-                    "object": {},
-                    "warnings": None,
-                }
-                append_jsonl(out, record)
-                log.write(f"{index}/{len(pending)} {identity} over-40000\n")
-                log.flush()
-                continue
-            body = {"text": text, "schema": schema, "warn": True}
-            seconds, problem, error = hold.call(app.request_error, body)
-            if error:
-                record = {
-                    "id": identity,
-                    "ok": False,
-                    "error": error,
-                    "stage": "request_error",
+                    "error": error or "no reply",
+                    "resends": resends,
                     "seconds": seconds,
                     "object": {},
                     "warnings": None,
                 }
                 append_jsonl(out, record)
-                log.write(f"{index}/{len(pending)} {identity} request_error {error}\n")
+                log.write(f"{index}/{len(pending)} {identity} no-reply resends={resends} {error}\n")
                 log.flush()
+                if not copy_listening():
+                    log.write("STOP copy not listening\n")
+                    log.flush()
+                    print("OURS_EXIT:2", flush=True)
+                    return 2
                 continue
-            if problem:
+            status, raw = reply
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                body = {}
+            if status != 200 or not isinstance(body, dict):
                 record = {
                     "id": identity,
                     "ok": False,
-                    "error": f"{problem[0]} {problem[1]}",
-                    "stage": "request_error",
+                    "error": f"http {status}",
+                    "resends": resends,
                     "seconds": seconds,
                     "object": {},
                     "warnings": None,
                 }
                 append_jsonl(out, record)
-                log.write(f"{index}/{len(pending)} {identity} refused {problem[0]}\n")
+                log.write(f"{index}/{len(pending)} {identity} http {status} resends={resends}\n")
                 log.flush()
                 continue
-            extract_seconds, extracted, error = hold.call(app.take_extract, text, schema)
-            if error or extracted is None:
-                record = {
-                    "id": identity,
-                    "ok": False,
-                    "error": error or "empty",
-                    "stage": "extract",
-                    "seconds": extract_seconds,
-                    "object": {},
-                    "warnings": None,
-                }
-                append_jsonl(out, record)
-                log.write(f"{index}/{len(pending)} {identity} extract {error}\n")
-                log.flush()
-                continue
-            fields, cut, missing = extracted
-            payload = app.extract_payload(text, schema, fields, cut=cut, missing=missing)
-            warn_seconds, warnings, warn_error = hold.call(
-                app.collect_warnings, text, fields, schema, app.EXTRACT_TIMEOUT_S
-            )
-            if warn_error:
-                warnings = app.CHECK_NOT_RUN
             record = {
                 "id": identity,
                 "ok": True,
                 "error": "",
-                "seconds": extract_seconds,
-                "warn_seconds": warn_seconds,
-                "cut": cut,
-                "missing": missing,
-                "object": payload.get("object"),
-                "grounded": payload.get("grounded"),
-                "warnings": warnings,
-                "warn_error": warn_error,
+                "resends": resends,
+                "seconds": seconds,
+                "cut": body.get("cut"),
+                "missing": body.get("missing"),
+                "object": body.get("object") if isinstance(body.get("object"), dict) else {},
+                "grounded": body.get("grounded"),
+                "warnings": body.get("warnings"),
             }
             append_jsonl(out, record)
-            log.write(
-                f"{index}/{len(pending)} {identity} {extract_seconds}s warn {warn_seconds}s "
-                f"{warn_error or 'ok'}\n"
-            )
+            log.write(f"{index}/{len(pending)} {identity} {seconds}s resends={resends}\n")
             log.flush()
             print(f"{index}/{len(pending)} {identity}", flush=True)
         log.write("DONE\n")
@@ -413,12 +430,13 @@ def cmd_lx(args: argparse.Namespace) -> int:
                 )
 
             before = counter.count
-            seconds, result, error = hold.call(extract_one)
+            seconds, result, error, resends = attempt(hold, extract_one)
             if error or result is None:
                 record = {
                     "id": identity,
                     "ok": False,
                     "error": error or "empty",
+                    "resends": resends,
                     "seconds": seconds,
                     "omissions": counter.count - before,
                     "object": {},
@@ -430,13 +448,16 @@ def cmd_lx(args: argparse.Namespace) -> int:
                     "id": identity,
                     "ok": True,
                     "error": "",
+                    "resends": resends,
                     "seconds": seconds,
                     "omissions": counter.count - before,
                     "object": obj,
                     "extractions": raw,
                 }
             append_jsonl(out, record)
-            log.write(f"{index}/{len(pending)} {identity} {seconds}s {error or 'ok'}\n")
+            log.write(
+                f"{index}/{len(pending)} {identity} {seconds}s resends={resends} {error or 'ok'}\n"
+            )
             log.flush()
             print(f"{index}/{len(pending)} {identity}", flush=True)
         log.write("DONE\n")
@@ -503,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
     ours.add_argument("--text", required=True)
     ours.add_argument("--out", required=True)
     ours.add_argument("--log", required=True)
-    ours.add_argument("--app-dir", required=True)
+    ours.add_argument("--url", default=EXTRACT_URL)
     ours.add_argument("--status", default="http://127.0.0.1:18230/status")
     ours.set_defaults(func=cmd_ours)
 
